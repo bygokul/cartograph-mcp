@@ -16,6 +16,7 @@ import hashlib
 
 from tree_sitter import Node, QueryCursor
 
+from cartograph.indexer import bindings
 from cartograph.indexer.languages import LanguageAdapter, _text
 from cartograph.models import ParsedFile, ParsedImport, ParsedReference, ParsedSymbol, SymbolKind
 
@@ -165,6 +166,11 @@ def extract_file(
             kind = "method"
         chain = _qualname_chain(node, by_id, names)
         parent_local = ".".join(chain[:-1]) or None
+        # Some languages declare the container out-of-band rather than by
+        # nesting -- a Go method names its receiver's type. Believe the
+        # declaration over the (empty) tree position.
+        if declared := adapter.declared_container(node, source):
+            parent_local = declared
         symbols[node_id] = ParsedSymbol(
             name=name,
             kind=kind,  # type: ignore[arg-type]
@@ -176,6 +182,15 @@ def extract_file(
             exported=adapter.is_exported(name, node),
         )
     parsed.symbols = list(symbols.values())
+
+    # --- local type inference ---------------------------------------------
+    # Built before references so every `receiver.method()` can be stamped with
+    # the receiver's type as it is emitted.
+    def scope_of(node: Node) -> str | None:
+        owner = _enclosing_def(node, by_id)
+        return symbols[owner].local_qualname if owner in symbols else None
+
+    env = bindings.collect(adapter, tree.root_node, source, scope_of)
 
     # --- references -------------------------------------------------------
     seen: set[tuple[str | None, str, str, int]] = set()
@@ -192,12 +207,15 @@ def extract_file(
         if key in seen:
             continue
         seen.add(key)
+        normalised = _normalise_callee(dst_name)
+        receiver = normalised.rsplit(".", 1)[0] if "." in normalised else None
         parsed.references.append(
             ParsedReference(
                 src_local_qualname=src_local,
-                dst_name=_normalise_callee(dst_name),
+                dst_name=normalised,
                 kind=kind,  # type: ignore[arg-type]
                 line=line,
+                receiver_type=env.lookup(src_local, receiver) if receiver else None,
             )
         )
 

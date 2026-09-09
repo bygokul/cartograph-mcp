@@ -31,3 +31,24 @@
 
 (import_statement) @import
 (export_statement source: (string)) @import
+
+; --- type bindings ---------------------------------------------------------
+;
+; Feeds local type inference (see indexer/bindings.py). Untyped JS gives us only
+; one honest source -- `new X()` -- plus the aliasing that carries it onto
+; `this`. TypeScript adds annotations on top of these; see typescript.scm.
+
+; const store = new Store()
+(variable_declarator
+  name: (identifier) @bind.target
+  value: (new_expression constructor: [(identifier) (member_expression)] @bind.ctor))
+
+; this.engine = new Engine()
+(assignment_expression
+  left: (member_expression) @bind.target
+  right: (new_expression constructor: [(identifier) (member_expression)] @bind.ctor))
+
+; this.conn = conn  -- an alias, chased against the other bindings
+(assignment_expression
+  left: (member_expression) @bind.target
+  right: (identifier) @bind.alias)

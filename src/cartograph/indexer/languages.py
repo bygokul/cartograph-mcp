@@ -101,6 +101,17 @@ class LanguageAdapter:
     def is_exported(self, name: str, node: Node) -> bool:
         return not name.startswith("_")
 
+    def declared_container(self, node: Node, src: bytes) -> str | None:
+        """A container this definition belongs to but is not nested inside.
+
+        Containment normally comes for free from the tree: a Python method sits
+        inside its class. Go breaks that -- ``func (s *Store) Run()`` is written
+        at top level, so without this hook every method in the package looks
+        like a free function named ``Run`` and `Store.Run` cannot be told apart
+        from `Cache.Run`.
+        """
+        return None
+
     # -- modules -------------------------------------------------------------
 
     def module_key(self, rel_path: str) -> str:
@@ -370,6 +381,23 @@ class GoAdapter(LanguageAdapter):
 
     def is_exported(self, name: str, node: Node) -> bool:
         return bool(name) and name[0].isupper()
+
+    def declared_container(self, node: Node, src: bytes) -> str | None:
+        """The receiver's type: `func (s *Store) Run()` -> `Store`."""
+        if node.type != "method_declaration":
+            return None
+        receiver = node.child_by_field_name("receiver")
+        if receiver is None:
+            return None
+        for child in receiver.named_children:
+            if child.type != "parameter_declaration":
+                continue
+            type_node = child.child_by_field_name("type")
+            if type_node is None:
+                continue
+            # `*Store` and `Store` name the same container.
+            return _text(type_node, src).lstrip("*").split("[", 1)[0] or None
+        return None
 
     def module_key(self, rel_path: str) -> str:
         # A Go package *is* its directory.

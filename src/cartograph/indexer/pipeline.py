@@ -121,8 +121,9 @@ def index_repo(
         stats.symbols = counts["symbols"]
         stats.imports = counts["imports"]
         stats.edges = report.edges
-        stats.resolved_edges = report.resolved
-        stats.external_edges = counts["external_edges"]
+        stats.call_sites = report.call_sites
+        stats.resolved_sites = report.resolved_sites
+        stats.external_sites = counts["external_sites"]
         stats.by_lang = store.counts_by("lang")
 
         store.set_meta("root", str(root))

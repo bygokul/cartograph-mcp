@@ -362,3 +362,198 @@ def test_name_only_is_below_the_threshold() -> None:
     from cartograph.service import BROAD, PRECISE
 
     assert BROAD <= CONFIDENCE["name-only"] < PRECISE
+
+
+# ---------------------------------------------------------------------------
+# local type inference (v0.2)
+# ---------------------------------------------------------------------------
+
+
+def test_inferred_receiver_beats_a_name_collision(tmp_path: Path) -> None:
+    """The payoff: knowing the receiver's *type* beats matching a method name.
+
+    Two classes both define `run`. Without inference this is `ambiguous` at best
+    and wrong at worst; with it, the edge is exact.
+    """
+    db = build(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/engine.py": "class Engine:\n    def run(self):\n        pass\n",
+            "pkg/other.py": "class Other:\n    def run(self):\n        pass\n",
+            "pkg/user.py": (
+                "from pkg.engine import Engine\n\n"
+                "def go():\n"
+                "    engine = Engine()\n"
+                "    engine.run()\n"
+            ),
+        },
+    )
+    edge = find(edges_of(db), "go", "engine.run")
+    assert edge["reason"] == "inferred-type"
+    assert edge["dst"] == "pkg.engine:Engine.run"
+    assert edge["confidence"] == CONFIDENCE["inferred-type"]
+
+
+def test_inference_resolves_a_self_attribute_across_methods(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/engine.py": "class Engine:\n    def start(self):\n        pass\n",
+            "pkg/store.py": (
+                "from pkg.engine import Engine\n\n"
+                "class Store:\n"
+                "    def __init__(self):\n"
+                "        self.engine = Engine()\n\n"
+                "    def run(self):\n"
+                "        self.engine.start()\n"
+            ),
+        },
+    )
+    edge = find(edges_of(db), "Store.run", "self.engine.start")
+    assert edge["reason"] == "inferred-type"
+    assert edge["dst"] == "pkg.engine:Engine.start"
+
+
+def test_inferred_third_party_receiver_is_external_not_unresolved(tmp_path: Path) -> None:
+    """ "It's stdlib" is a real answer; "no idea" is not.
+
+    Before inference, every `self.conn.execute` landed in `unresolved`, which on
+    a real repo is the single largest bucket and says nothing.
+    """
+    db = build(
+        tmp_path,
+        {
+            "m.py": (
+                "import sqlite3\n\n"
+                "class Store:\n"
+                "    def __init__(self, conn: sqlite3.Connection):\n"
+                "        self.conn = conn\n\n"
+                "    def run(self):\n"
+                "        self.conn.execute('select 1')\n"
+            )
+        },
+    )
+    assert find(edges_of(db), "Store.run", "self.conn.execute")["reason"] == "external"
+
+
+def test_an_untyped_receiver_is_still_refused(tmp_path: Path) -> None:
+    """Inference must not lower the bar for calls it could not type."""
+    db = build(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/budget.py": "class Budget:\n    def consume(self, n):\n        pass\n",
+            "pkg/user.py": "def go(items):\n    bag = {}\n    bag.consume(1)\n",
+        },
+    )
+    edge = find(edges_of(db), "go", "bag.consume")
+    assert edge["reason"] == "name-only"
+    assert edge["confidence"] < 0.5
+
+
+def test_inference_never_invents_a_target(tmp_path: Path) -> None:
+    """An inferred type with no such member falls through, it does not fabricate."""
+    db = build(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/engine.py": "class Engine:\n    def start(self):\n        pass\n",
+            "pkg/user.py": (
+                "from pkg.engine import Engine\n\n"
+                "def go():\n"
+                "    engine = Engine()\n"
+                "    engine.no_such_method()\n"
+            ),
+        },
+    )
+    edge = find(edges_of(db), "go", "engine.no_such_method")
+    assert edge["dst"] is None
+    assert edge["reason"] in ("unresolved", "external")
+
+
+def test_inferred_type_outranks_every_other_rule() -> None:
+    """It is the strongest signal available without a type checker."""
+    assert CONFIDENCE["inferred-type"] > CONFIDENCE["same-file"]
+    assert CONFIDENCE["inferred-type"] > CONFIDENCE["import"]
+
+
+# ---------------------------------------------------------------------------
+# what "resolved" is allowed to mean
+# ---------------------------------------------------------------------------
+
+
+def test_locality_does_not_break_a_tie_it_cannot_see(tmp_path: Path) -> None:
+    """Two types in one package both define `Get`; the receiver is untyped.
+
+    Being in the same package says where the name lives, not whose method it is.
+    Picking one anyway is how gin got 435 confident, arbitrary, mostly wrong
+    edges -- so this must come back ambiguous instead.
+    """
+    db = build(
+        tmp_path,
+        {
+            "svc/a.go": (
+                "package svc\n\n"
+                "type Store struct{}\n"
+                "func (s *Store) Get() {}\n"
+                "type Cache struct{}\n"
+                "func (c *Cache) Get() {}\n"
+            ),
+            "svc/b.go": "package svc\n\nfunc use(x Unknown) {\n\tx.Get()\n}\n",
+        },
+    )
+    rows = [r for r in edges_of(db) if r["dst_name"] == "x.Get"]
+    assert rows, "the call site must still be recorded"
+    assert all(r["reason"] == "ambiguous" for r in rows)
+    assert {r["dst"] for r in rows} == {"svc:Store.Get", "svc:Cache.Get"}
+
+
+def test_a_named_receiver_still_wins_over_locality(tmp_path: Path) -> None:
+    """The guard must not cost us the cases where the owner *is* known."""
+    db = build(
+        tmp_path,
+        {
+            "svc/a.go": (
+                "package svc\n\n"
+                "type Store struct{}\n"
+                "func (s *Store) Get() {}\n"
+                "type Cache struct{}\n"
+                "func (c *Cache) Get() {}\n"
+            ),
+            "svc/b.go": "package svc\n\nfunc use(s *Store) {\n\ts.Get()\n}\n",
+        },
+    )
+    edge = find(edges_of(db), "use", "s.Get")
+    assert edge["reason"] == "inferred-type"
+    assert edge["dst"] == "svc:Store.Get"
+
+
+def test_resolution_is_counted_per_call_site_not_per_edge(tmp_path: Path) -> None:
+    """An ambiguous site must not score as N successes.
+
+    Counting edges made the headline rate go *up* the less the resolver knew,
+    because each extra guess added another "resolved" edge.
+    """
+    from cartograph.indexer.pipeline import index_repo
+
+    repo = tmp_path / "repo"
+    for rel, body in {
+        "a/__init__.py": "",
+        "a/one.py": "def dup():\n    pass\n",
+        "b/__init__.py": "",
+        "b/two.py": "def dup():\n    pass\n",
+        "c/__init__.py": "",
+        "c/three.py": "def dup():\n    pass\n",
+        "caller.py": "def go():\n    dup()\n",
+    }.items():
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body, encoding="utf-8")
+    stats = index_repo(repo, db_path=tmp_path / "g.db").stats
+
+    assert stats.call_sites == 1, "one call, however many candidates it has"
+    assert stats.edges == 3, "the candidates are all kept"
+    assert stats.resolved_sites == 0, "three guesses are not an answer"
+    assert stats.resolution_rate == 0.0

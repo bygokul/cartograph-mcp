@@ -112,6 +112,28 @@ TEMPLATE = """<!doctype html>
 </section>
 
 <section>
+  <h2>Local type inference, and where it refuses</h2>
+  <p>The largest class of unresolvable call is <code>receiver.method()</code>: you cannot know
+  that <code>self.conn.execute(...)</code> means <code>sqlite3.Connection.execute</code> without
+  knowing what <code>conn</code> is. Cartograph works it out from three shallow sources —
+  annotations (<code>def f(store: GraphStore)</code>, <code>s *Store</code>), construction
+  (<code>GraphStore(...)</code>, <code>new Engine()</code>, <code>&amp;Engine{{}}</code>) and
+  aliases (<code>self.store = store</code>, chased transitively) — across Python, TypeScript,
+  JavaScript and Go. Attribute chains resolve one hop, so <code>s.conn.Exec()</code> is a
+  <code>Conn.Exec</code> when <code>s</code> is a <code>Store</code>.</p>
+  <p>What it deliberately will not do is return-type propagation, generics or cross-module
+  dataflow. A wrong inferred type produces a confident edge pointing at the wrong function, and
+  an agent acts on it — strictly worse than an honest <code>unresolved</code>. So a variable
+  reassigned to a second type keeps its first binding, and a real union binds nothing.</p>
+  <p class="note">Locality is not evidence about ownership either. Same-package name matches
+  used to be broken by a deterministic sort, which produced confident but arbitrary edges — on
+  gin, <code>w.Header().Get</code> resolved to <code>Params.Get</code>. Measured against the
+  edges inference now types at 0.97: where a method name had exactly one owner the old rules
+  were right <strong>100%</strong> of the time (n=658), and where it had more than one,
+  <strong>66%</strong> (n=296). Multi-owner ties are now reported as ambiguous.</p>
+</section>
+
+<section>
   <h2>The tool surface</h2>
   <p>Ten MCP tools, two resources and a prompt. Descriptions are written as routing guidance,
   because the description <em>is</em> the prompt the model uses to choose.</p>
@@ -129,8 +151,10 @@ TEMPLATE = """<!doctype html>
     <tbody>{bench_rows}</tbody>
   </table>
   <p class="note">Warm reindex is fast because resolution is skipped only when both its inputs
-  are provably unchanged. On Django that took a no-op run from 7.5s to 0.67s with a
-  byte-identical graph. Reproduce with <code>scripts/bench.py --clone</code>.</p>
+  are provably unchanged. Resolution is counted per <em>call site</em>, and only a
+  above-threshold edge counts &mdash; an ambiguous site emits one edge per candidate, so
+  counting edges scored six guesses as six successes. Reproduce with
+  <code>scripts/bench.py --clone</code>.</p>
 </section>
 
 <section>
@@ -150,9 +174,13 @@ claude mcp add cartograph -- cartograph serve ~/code/my-repo</code></pre>
   <p>Stated plainly, because a code-intelligence tool that oversells its precision is worse
   than useless.</p>
   <ul>
-    <li><strong>No type inference.</strong> <code>self.conn.execute(...)</code> cannot be
-    resolved without knowing <code>conn</code>’s type. Those stay unresolved, and they are the
-    bulk of what remains.</li>
+    <li><strong>Type inference is local only.</strong> Annotations, constructors and aliases,
+    one attribute hop, within a file. A receiver whose type is never written down —
+    <code>app.config.get(...)</code> — stays unresolved, which is most of what remains on
+    untyped Python.</li>
+    <li><strong>Inheritance is not walked.</strong> <code>self.method()</code> defined on a base
+    class resolves through the locality rules rather than the <code>inherits</code> edges the
+    graph already stores.</li>
     <li><strong>Dynamic dispatch is invisible.</strong> <code>getattr(obj, name)()</code>,
     decorator registries and DI containers produce no edges.</li>
     <li><strong>No cross-language edges.</strong> A TypeScript frontend calling a Python
@@ -308,10 +336,13 @@ TOOLS = [
 ]
 
 #: Measured with scripts/bench.py. Kept as data so the page states its source.
+#: Regenerate with `scripts/bench.py`. "Internal resolution" is measured per
+#: *call site* at or above the precision floor -- see the README on why counting
+#: edges instead made the number go up the less the resolver knew.
 BENCHMARKS = [
-    ("django", 2973, 534, 45394, 252441, "11.9s", "0.67s", 83.2),
-    ("gin (Go)", 98, 24, 1610, 9179, "0.32s", "0.03s", 88.1),
-    ("flask", 83, 18, 1624, 4271, "0.21s", "0.03s", 87.4),
+    ("django", 2977, 534, 45508, 249274, "14.6s", "1.13s", 30.9),
+    ("gin (Go)", 98, 24, 1610, 10012, "0.51s", "0.05s", 74.7),
+    ("flask", 83, 18, 1624, 4248, "0.27s", "0.04s", 31.4),
 ]
 
 

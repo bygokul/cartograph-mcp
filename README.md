@@ -113,15 +113,20 @@ Without a type checker you cannot *know* that `store.who_calls()` means `GraphSt
 
 | Rule | Confidence | Intuition |
 |---|---|---|
+| `inferred-type` | 0.97 | the receiver's type was inferred locally |
+| `receiver-type` | 0.96 | `Foo.bar()` where `Foo` is a known container |
 | `same-file` | 0.95 | the definition is right there in scope |
 | `import` | 0.90 | the file explicitly imported this name |
-| `receiver-type` | 0.85 | `Foo.bar()` where `Foo` is a known container |
 | `same-module` | 0.75 | sibling file in the same package |
 | `unique-global` | 0.60 | exactly one repo symbol has this name, bare call |
 | `name-only` | 0.45 | one match, but on an **untyped receiver** |
 | `ambiguous` | ≤0.40 | N candidates, kept as N edges at 1/N each |
 | `external` | 0.00 | rooted at a third-party/stdlib import |
-| `unresolved` | 0.00 | genuinely unknown (dynamic, or a typed method) |
+| `unresolved` | 0.00 | genuinely unknown (dynamic, or unannotated) |
+
+The table is ordered the way the cascade tries the rules, and that is enforced:
+a rule that runs earlier must also be trusted more, or resolution would be
+overruling stronger evidence with weaker.
 
 Callers then choose their own operating point. `who_calls` defaults to ≥0.5 — **precision first**, because an agent *acts* on the answer. `blast_radius` drops to 0.3 — **recall first**, because a missed impacted test is the expensive mistake and a false positive only costs a reviewer a glance.
 
@@ -129,7 +134,44 @@ That `name-only` tier exists because of a real bug. `seen.add(...)` on a builtin
 
 `external` exists for honesty about metrics: on most repos the "unresolved" bucket is dominated by `typer.Option` and `sqlite3.execute`. Lumping those in makes coverage look far worse than it is, so Cartograph reports **internal resolution** — of the call sites that *could* hit a repo symbol, how many did.
 
-### 2. Parsing is incremental; resolution never is
+### 2. Local type inference, and the point where it refuses
+
+The single largest class of unresolvable call is `receiver.method()`. You cannot know that `self.conn.execute(...)` means `sqlite3.Connection.execute` without knowing what `conn` is — so Cartograph works it out from three shallow, high-confidence sources:
+
+| Source | Example |
+|---|---|
+| annotation | `def f(store: GraphStore)`, `conn: Conn`, `s *Store` |
+| construction | `store = GraphStore(...)`, `new Engine()`, `&Engine{}` |
+| alias | `self.store = store`, chased transitively |
+
+Bindings are scoped the same way definitions are, so a value assigned in `__init__` is visible from every method, and a struct field is visible from every method on that struct. Attribute chains resolve one hop: `s.conn.Exec()` is a `Conn.Exec` when `s` is a `Store` and `Store.conn` is a `Conn`.
+
+**What it deliberately does not do** is return-type propagation, generics, control-flow merging, or anything cross-module. Those need a real type checker. The rule the [tests](tests/test_bindings.py) defend is that inference must be *right or absent*: a wrong inferred type produces a confident edge pointing at the wrong function, and an agent will act on it — strictly worse than the honest `unresolved` the tool produced before inference existed. So a variable reassigned to a second type keeps its first binding, a genuine union (`Foo | Bar`) binds nothing, and a type expression that is not a plain identifier is dropped rather than mangled.
+
+This is also why Go gains the most per line of query: `func (s *Store) Run()` names its receiver's type outright, and that same declaration is what finally lets Cartograph attach a Go method to the struct that owns it — without it, `Store.Run` and `Cache.Run` are both just `Run` forever.
+
+### 3. Locality is not evidence about ownership
+
+Being in the same file or package tells you *where* a name lives, not *whose* method it is. Cartograph used to break those ties with a deterministic sort, which produced a confident, arbitrary and often wrong edge. On gin that was 435 call sites; `w.Header().Get` resolved to `Params.Get`, and `b.Bind` to `xmlBinding.Bind`.
+
+The fix is a guard: if the receiver's owner could not be named, and the surviving candidates are members of more than one container, that is ambiguity and the graph says so. The candidates are all kept as sub-threshold edges, so recall-first `blast_radius` still finds them — only the false certainty is gone.
+
+How wrong were those ties? Edges that local inference now types at 0.97 make a usable labelled set. Measured against it on gin:
+
+| Candidate set | n | old rules agreed with the inferred target |
+|---|--:|--:|
+| name owned by exactly one container | 658 | **100.0%** |
+| name owned by more than one | 296 | **66.2%** |
+
+So the guard leaves the provably-correct half alone and withdraws from a population with a measured **one-in-three error rate** — which is well below what a ≥0.5 edge is supposed to promise.
+
+### 4. Counting resolution per call site, not per edge
+
+An ambiguous call site emits one edge per candidate. Counting *edges* therefore scored six guesses as six successes, and the headline rate went **up** the less the resolver knew. Cartograph now counts **call sites**, and a site counts as resolved only if its winning edge is at or above the 0.5 precision line. ([test](tests/test_resolver.py))
+
+That correction is why the numbers below are lower than earlier versions of this README claimed — flask was never at 87%; it was at 28%, and the extra was ambiguity being counted as success.
+
+### 5. Parsing is incremental; resolution never is
 
 A file is reparsed only when its sha256 moves. But raw references are stored as *facts* in a `refs` table, and `edges` is recomputed as a pure function of (refs × symbols) whenever anything changed.
 
@@ -137,19 +179,19 @@ This is what makes "reindex after every edit" trustworthy. If resolution were al
 
 The cost is real, so there is exactly one safe shortcut: if no file was added, reparsed, or removed, both input tables are unchanged and resolution is provably identical — so it is skipped. That took a no-op reindex of Django from **7.5s to 0.67s** with a byte-identical graph.
 
-### 3. PageRank instead of embeddings
+### 6. PageRank instead of embeddings
 
 "Which `get` did you mean?" is a *structural* question. The `get` that forty call sites depend on is the one the agent wants, and the call graph already knows that. So symbol ranking is weighted PageRank over the call graph — stable, explainable, and free. No model, no index build, no vector store.
 
 `related_symbols` extends the same idea: personalized PageRank seeded on one symbol, treating the graph as undirected, because when you are about to change a function both its callers and its callees are relevant context. It is the structural analogue of semantic search, and it needs no embeddings.
 
-### 4. Tools return Markdown, not JSON, under a token budget
+### 7. Tools return Markdown, not JSON, under a token budget
 
 The consumer is a context window. A 40-symbol JSON array spends thousands of tokens on braces and repeated keys, and the model reformats it anyway. Every view here is compact Markdown with a hard token budget.
 
 Critically, **every truncation is announced**. An agent handed 20 of 87 callers with no marker will confidently conclude the other 67 do not exist, and then delete something.
 
-### 5. Traversal runs in SQLite, not Python
+### 8. Traversal runs in SQLite, not Python
 
 `who_calls` at depth 4 is a recursive CTE, so the whole traversal stays inside SQLite's C loop. On Django's 252k-edge graph that is ~5ms. Pulling the edge table into Python to walk it would not be.
 
@@ -161,19 +203,34 @@ Real repositories, M-series laptop, single process. Cold = full index from scrat
 
 | Repo | Files | KLOC | Symbols | Edges | Cold | Warm | DB | Internal resolution |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| [django](https://github.com/django/django) | 2,973 | 534 | 45,394 | 252,441 | 11.9s | 0.67s | 80 MB | 83.2% |
-| [gin](https://github.com/gin-gonic/gin) (Go) | 98 | 24 | 1,610 | 9,179 | 0.32s | 0.03s | 2.5 MB | 88.1% |
-| [flask](https://github.com/pallets/flask) | 83 | 18 | 1,624 | 4,271 | 0.21s | 0.03s | 1.7 MB | 87.4% |
+| [django](https://github.com/django/django) | 2,977 | 534 | 45,508 | 249,274 | 14.6s | 1.13s | 80 MB | 30.9% |
+| [gin](https://github.com/gin-gonic/gin) (Go) | 98 | 24 | 1,610 | 10,012 | 0.51s | 0.05s | 2.7 MB | 74.7% |
+| [flask](https://github.com/pallets/flask) | 83 | 18 | 1,624 | 4,248 | 0.27s | 0.04s | 1.7 MB | 31.4% |
 
 Query latency (median of 5, warm):
 
 | Repo | `find_symbol` | `who_calls` d3 | `blast_radius` | `architecture_overview` |
 |---|--:|--:|--:|--:|
-| django | 12.3ms | 5.1ms | 5.6ms | 68.5ms |
-| gin | 0.4ms | 0.4ms | 0.5ms | 1.2ms |
-| flask | 0.5ms | 1.1ms | 1.3ms | 1.8ms |
+| django | 15.5ms | 6.7ms | 13.9ms | 307.9ms |
+| gin | 0.4ms | 1.6ms | 2.5ms | 10.2ms |
+| flask | 0.5ms | 1.2ms | 1.5ms | 4.3ms |
 
 Reproduce with `scripts/bench.py`.
+
+### What type inference changed
+
+Both columns use the per-call-site metric described above, so they are comparable to each other but *not* to the inflated figures earlier versions of this README quoted.
+
+| Repo | Before | After | Why |
+|---|--:|--:|---|
+| **cartograph** (self) | 48.1% | **63.6%** | fully annotated; almost every receiver is inferable |
+| flask | 28.3% | **31.4%** | untyped Python: most receivers are never written down |
+| django | 29.7% | **30.9%** | same, at scale |
+| gin (Go) | 82.2% | **74.7%** | 955 exact edges gained; 563 coin-flips withdrawn |
+
+The spread is the finding, not a disappointment: **inference pays in proportion to how much a codebase writes its types down.** Cartograph annotates everything and gains 15 points. Flask and Django annotate almost nothing, so `app.config.get(...)` stays unknowable and the ceiling barely moves — a limit of the source, not of the parser.
+
+Go is the interesting one. It gains 955 `inferred-type` edges *and* still goes down, because the ambiguity guard withdrew 563 same-package name matches that were previously counted as confident. Measured against the inference-labelled set, one in three of those was pointing at the wrong receiver. Trading 563 confident-and-often-wrong edges for 955 exact ones and an honest `ambiguous` is the trade this tool exists to make.
 
 ---
 
@@ -202,6 +259,7 @@ flowchart LR
 | `indexer/walker.py` | File discovery — defers to `git ls-files` for correct `.gitignore` semantics |
 | `indexer/languages.py` | One adapter per language: extensions, queries, docstrings, module keys, import resolution |
 | `indexer/extract.py` | AST → symbols/references/imports, language-agnostic |
+| `indexer/bindings.py` | Local type inference: the scoped `name → type` environment |
 | `queries/*.scm` | tree-sitter capture patterns — the per-language knowledge, as data |
 | `graph/schema.sql` | The graph: `files`, `symbols`, `refs`, `edges`, `imports`, FTS5 |
 | `graph/resolver.py` | The confidence cascade |
@@ -225,7 +283,7 @@ Subclass `LanguageAdapter` (~40 lines) and drop in a `.scm` file. `GoAdapter` is
 ```bash
 git clone https://github.com/GokulRaj2210/cartograph-mcp && cd cartograph-mcp
 uv sync
-uv run pytest -q          # 209 tests
+uv run pytest -q          # 241 tests
 uv run ruff check .
 uv run mypy               # strict
 ```
@@ -238,7 +296,8 @@ The cycle gate has already earned its keep — it caught a `store → resolver �
 
 - `tests/test_queries.py` — every `.scm` compiles against **every** grammar that loads it, and captures something. A pattern valid in JavaScript (`(class_heritage (identifier))`) is an *Impossible pattern* in TypeScript, which wraps supertypes in `extends_clause`. That one line silently produced zero TypeScript symbols.
 - `tests/test_incremental.py` — no stale edges after edits, deletions, or a symbol moving between files.
-- `tests/test_resolver.py` — every rule fires, and none over-claims its confidence.
+- `tests/test_resolver.py` — every rule fires, none over-claims its confidence, and "resolved" keeps meaning one call site with one trustworthy answer.
+- `tests/test_bindings.py` — local type inference is *right or absent*: reassignment, real unions and unannotated parameters must all infer nothing.
 - `tests/test_cli.py` — a reader and an indexer can hold the database at once.
 - `tests/test_docs.py` — the generated demo page is well-formed HTML with balanced tags, which is how the Markdown renderer's crossed-tag bug on `min_confidence` was caught.
 
@@ -248,12 +307,14 @@ The cycle gate has already earned its keep — it caught a `store → resolver �
 
 Stated plainly, because a code-intelligence tool that oversells its precision is worse than useless:
 
-- **No type inference.** `self.conn.execute(...)` cannot be resolved to a repo symbol without knowing `conn`'s type. Those land in `unresolved`, and they are the bulk of what remains at ~85% internal resolution.
+- **Type inference is local only.** Annotations, constructors and aliases, one attribute hop, within a file. No return-type propagation, no generics, no cross-module dataflow. A receiver whose type is never written down — `app.config.get(...)` — stays unresolved, which is most of what remains on untyped Python.
 - **Dynamic dispatch is invisible.** `getattr(obj, name)()`, decorator registries, and DI containers do not appear as edges.
 - **Cross-language edges are not tracked.** A TypeScript frontend calling a Python endpoint is two disconnected subgraphs.
 - **Definitions only, not every reference.** A symbol used as a value (passed as a callback) is weaker in the graph than one that is called.
 
-Roadmap: Rust and Java adapters, optional LSP enrichment for exact resolution where a language server is available, and a `--changed-since <ref>` mode for PR-scoped blast radius.
+- **Inheritance is not walked.** `self.method()` where the method lives on a base class resolves through the same-file/same-module rules rather than the `inherits` edges the graph already stores.
+
+Roadmap: MRO-aware resolution using the `inherits` edges, Rust and Java adapters, optional LSP enrichment for exact resolution where a language server is available, and a `--changed-since <ref>` mode for PR-scoped blast radius.
 
 ---
 

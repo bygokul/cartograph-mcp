@@ -150,5 +150,11 @@ def test_mermaid_block_holds_raw_diagram_source(page: str) -> None:
 
 
 def test_page_states_its_limitations(page: str) -> None:
-    assert "No type inference" in page
+    """The page must keep naming what the tool cannot do.
+
+    A demo page is the easiest place for a capability claim to quietly outgrow
+    the code, so the limits are asserted rather than trusted.
+    """
+    assert "Type inference is local only" in page
+    assert "Inheritance is not walked" in page
     assert "Dynamic dispatch is invisible" in page

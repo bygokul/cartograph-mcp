@@ -5,6 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+#: The precision line. At or above it an edge is structurally justified (an
+#: import, a known container, an inferred type); below it, it is a name match
+#: and nothing more. Every layer that has to choose precision over recall --
+#: `who_calls`, the Markdown renderers, the resolution statistics -- measures
+#: against this one number rather than repeating 0.5.
+PRECISION_FLOOR = 0.5
+
 SymbolKind = Literal[
     "function",
     "method",
@@ -45,6 +52,10 @@ class ParsedReference:
     dst_name: str  # raw text at the use site, e.g. "store.who_calls"
     kind: EdgeKind
     line: int
+    #: Inferred type of the receiver, when local inference found one. This is
+    #: what turns `store.who_calls()` from an unresolvable name into an exact
+    #: edge -- see indexer/bindings.py.
+    receiver_type: str | None = None
 
     @property
     def dst_tail(self) -> str:
@@ -120,18 +131,23 @@ class IndexStats:
     files_removed: int = 0
     symbols: int = 0
     edges: int = 0
-    resolved_edges: int = 0
-    external_edges: int = 0
+    #: Resolution is measured per *call site*, not per edge: an ambiguous site
+    #: emits one edge per candidate, so counting edges would score six guesses
+    #: as six successes. A site counts as resolved only if its winning edge is
+    #: at or above PRECISION_FLOOR.
+    call_sites: int = 0
+    resolved_sites: int = 0
+    external_sites: int = 0
     imports: int = 0
     duration_s: float = 0.0
     by_lang: dict[str, int] = field(default_factory=dict)
 
     @property
     def resolution_rate(self) -> float:
-        return self.resolved_edges / self.edges if self.edges else 0.0
+        return self.resolved_sites / self.call_sites if self.call_sites else 0.0
 
     @property
     def internal_resolution_rate(self) -> float:
         """Resolution over call sites that could point at a repo symbol."""
-        internal = self.edges - self.external_edges
-        return self.resolved_edges / internal if internal else 0.0
+        internal = self.call_sites - self.external_sites
+        return self.resolved_sites / internal if internal else 0.0

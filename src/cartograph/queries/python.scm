@@ -38,3 +38,31 @@
 
 (import_statement) @import
 (import_from_statement) @import
+
+; --- type bindings ---------------------------------------------------------
+;
+; These feed local type inference (see indexer/bindings.py). The pair of
+; captures in each pattern is read together via QueryCursor.matches(), which is
+; why bindings use `matches` while defs/refs use the flatter `captures`.
+;
+; Inference is intentionally shallow -- annotations and direct constructor
+; calls only, no dataflow across functions. That covers the overwhelming
+; majority of `receiver.method()` calls in annotated code while staying a
+; single pass over the tree, and it never guesses: an unbound receiver stays
+; unresolved rather than being matched on method name alone.
+
+; def f(store: GraphStore)
+(typed_parameter (identifier) @bind.target type: (type) @bind.type)
+
+; store: GraphStore  /  self.conn: sqlite3.Connection  /  cur: Cursor = ...
+(assignment left: [(identifier) (attribute)] @bind.target type: (type) @bind.type)
+
+; store = GraphStore(...)  /  self.engine = Engine(...)
+(assignment
+  left: [(identifier) (attribute)] @bind.target
+  right: (call function: [(identifier) (attribute)] @bind.ctor))
+
+; self.store = store  -- an alias; resolved transitively against other bindings
+(assignment
+  left: (attribute) @bind.target
+  right: (identifier) @bind.alias)

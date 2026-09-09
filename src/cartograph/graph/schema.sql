@@ -99,7 +99,11 @@ CREATE TABLE IF NOT EXISTS refs (
     src_local TEXT,                       -- NULL = module/top-level scope
     dst_name  TEXT    NOT NULL,
     kind      TEXT    NOT NULL,
-    line      INTEGER NOT NULL
+    line      INTEGER NOT NULL,
+    -- Inferred type of the receiver, when local inference found one. Stored on
+    -- the raw fact rather than the edge: it is an observation about the source,
+    -- and resolution is recomputed from it on every run.
+    receiver_type TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_refs_file ON refs (file_id);

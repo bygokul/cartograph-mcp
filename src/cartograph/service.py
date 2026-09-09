@@ -17,11 +17,11 @@ from cartograph.graph.algorithms import (
     strongly_connected_components,
 )
 from cartograph.graph.store import DEFAULT_DB_NAME, GraphStore
-from cartograph.models import Neighbour, Symbol
+from cartograph.models import PRECISION_FLOOR, Neighbour, Symbol
 
 #: who_calls/calls default: precision first. An agent *acts* on these answers,
 #: so a plausible-but-wrong caller is worse than a missing one.
-PRECISE = 0.5
+PRECISE = PRECISION_FLOOR
 #: blast_radius default: recall first. A missed impacted test is the expensive
 #: failure mode; a false positive only costs the reviewer a glance.
 BROAD = 0.3
@@ -292,18 +292,18 @@ class Cartograph:
 
     def stats(self) -> dict[str, Any]:
         counts = self.store.counts()
-        internal = counts["edges"] - counts["external_edges"]
+        internal = counts["call_sites"] - counts["external_sites"]
         return {
             **counts,
             "by_lang": self.store.counts_by("lang"),
             "by_kind": self.store.counts_by("kind", "symbols"),
             "edge_reasons": self.store.edge_reasons(),
             "resolution_rate": (
-                counts["resolved_edges"] / counts["edges"] if counts["edges"] else 0.0
+                counts["resolved_sites"] / counts["call_sites"] if counts["call_sites"] else 0.0
             ),
             # The number that actually means something: of the call sites that
             # *could* point at a repo symbol, how many did we land?
-            "internal_resolution_rate": (counts["resolved_edges"] / internal if internal else 0.0),
+            "internal_resolution_rate": (counts["resolved_sites"] / internal if internal else 0.0),
             "root": self.store.get_meta("root"),
             "indexed_at": self.store.get_meta("indexed_at"),
             "db_path": str(self.store.path),

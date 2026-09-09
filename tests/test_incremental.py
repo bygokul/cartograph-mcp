@@ -258,8 +258,9 @@ def test_noop_reindex_skips_resolution_but_reports_the_same_graph(
     assert second.stats.files_indexed == 0
     assert edge_names(db) == before
     assert second.stats.edges == first.stats.edges
-    assert second.stats.resolved_edges == first.stats.resolved_edges
-    assert second.stats.external_edges == first.stats.external_edges
+    assert second.stats.call_sites == first.stats.call_sites
+    assert second.stats.resolved_sites == first.stats.resolved_sites
+    assert second.stats.external_sites == first.stats.external_sites
     assert second.resolution.by_reason == first.resolution.by_reason
 
 

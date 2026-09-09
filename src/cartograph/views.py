@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from cartograph.models import Neighbour, Symbol
+from cartograph.models import PRECISION_FLOOR, Neighbour, Symbol
 from cartograph.service import Architecture, BlastRadius, FileSummary, SymbolDetail
 
 #: Rough but stable: ~4 characters per token for source-like English.
@@ -147,7 +147,7 @@ def neighbour_tree(
             f"{indent}- `{item.symbol.qualname}` · {item.symbol.location} "
             f"· d{item.depth} {flag}{item.confidence:.2f} ({item.reason})"
         )
-    low = sum(1 for n in neighbours if n.confidence < 0.5)
+    low = sum(1 for n in neighbours if n.confidence < PRECISION_FLOOR)
     if low:
         buf.add()
         buf.add(f"_{low} edge(s) below 0.5 confidence — name-resolved, verify before acting._")
@@ -213,7 +213,7 @@ def architecture_md(arch: Architecture, *, budget: int = 2000, mermaid: bool = T
     langs = ", ".join(f"{lang} {n}" for lang, n in arch.by_lang.items())
     buf.add(
         f"{counts['files']} files · {counts['lines']:,} lines · {counts['symbols']} symbols "
-        f"· {counts['edges']} edges ({counts['resolved_edges']} resolved) · {langs}"
+        f"· {counts['edges']} edges over {counts['call_sites']} call sites · {langs}"
     )
 
     if arch.cycles:
@@ -334,7 +334,7 @@ def stats_md(stats: dict[str, Any]) -> str:
         f"- edges: {stats.get('edges')} "
         f"({float(stats.get('resolution_rate') or 0) * 100:.1f}% resolved overall, "
         f"{float(stats.get('internal_resolution_rate') or 0) * 100:.1f}% of in-repo call sites; "
-        f"{stats.get('external_edges')} point at third-party code)"
+        f"{stats.get('external_sites')} point at third-party code)"
     )
     by_lang = stats.get("by_lang")
     if isinstance(by_lang, dict):
@@ -388,7 +388,7 @@ def _short(name: str, limit: int = 28) -> str:
 def _confidence_flag(confidence: float) -> str:
     if confidence >= 0.9:
         return ""
-    return "~" if confidence >= 0.5 else "?"
+    return "~" if confidence >= PRECISION_FLOOR else "?"
 
 
 def _bytes(size: int) -> str:

@@ -24,3 +24,27 @@
 
 ; `class K extends Base` -- TS wraps the supertype in an extends_clause, unlike JS.
 (extends_clause value: [(identifier) (member_expression)] @ref.inherits)
+
+; --- type bindings ---------------------------------------------------------
+;
+; Feeds local type inference (see indexer/bindings.py). The `(type_annotation
+; (_))` shape captures the type *inside* the annotation rather than the
+; annotation node, so the captured text is `Conn` and not `: Conn`.
+
+; run(e: Engine)
+(required_parameter pattern: (identifier) @bind.target type: (type_annotation (_) @bind.type))
+(optional_parameter pattern: (identifier) @bind.target type: (type_annotation (_) @bind.type))
+
+; const local: Engine = make()
+(variable_declarator
+  name: (identifier) @bind.target
+  type: (type_annotation (_) @bind.type))
+
+; class field, declared or constructed -- scoped to the class, like Go's struct fields
+(public_field_definition
+  name: (property_identifier) @bind.target
+  type: (type_annotation (_) @bind.type))
+
+(public_field_definition
+  name: (property_identifier) @bind.target
+  value: (new_expression constructor: [(identifier) (member_expression)] @bind.ctor))

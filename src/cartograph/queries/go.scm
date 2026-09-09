@@ -28,3 +28,29 @@
 ; --- imports ---------------------------------------------------------------
 
 (import_declaration) @import
+
+; --- type bindings ---------------------------------------------------------
+;
+; Feeds local type inference (see indexer/bindings.py). Go is the language this
+; pays off most in: almost every value is explicitly typed at its declaration,
+; so inference here is closer to reading than to guessing.
+
+; func (s *Store) Run(e Engine)  -- the receiver and the parameters alike
+(parameter_declaration name: (identifier) @bind.target type: (_) @bind.type)
+
+; var local Engine
+(var_spec name: (identifier) @bind.target type: (_) @bind.type)
+
+; The fields of a struct, scoped to the struct: this is what lets `s.conn.Exec()`
+; resolve once `s` is known to be a *Store.
+(field_declaration name: (field_identifier) @bind.target type: (_) @bind.type)
+
+; other := Engine{}
+(short_var_declaration
+  left: (expression_list (identifier) @bind.target)
+  right: (expression_list (composite_literal type: (_) @bind.ctor)))
+
+; p := &Engine{}
+(short_var_declaration
+  left: (expression_list (identifier) @bind.target)
+  right: (expression_list (unary_expression operand: (composite_literal type: (_) @bind.ctor))))

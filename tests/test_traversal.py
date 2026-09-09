@@ -236,7 +236,7 @@ def test_file_summary_unknown_path_raises(graph: Cartograph) -> None:
 def test_stats_are_internally_consistent(graph: Cartograph) -> None:
     stats = graph.stats()
     assert stats["symbols"] > 0
-    assert stats["resolved_edges"] <= stats["edges"]
+    assert stats["resolved_sites"] <= stats["call_sites"] <= stats["edges"]
     assert 0.0 <= float(stats["internal_resolution_rate"]) <= 1.0  # type: ignore[arg-type]
     assert set(stats["by_lang"]) == {"python", "typescript", "go"}  # type: ignore[arg-type]
 

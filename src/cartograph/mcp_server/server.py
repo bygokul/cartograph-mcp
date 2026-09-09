@@ -26,7 +26,7 @@ from typing import Annotated
 from mcp.server import MCPServer
 from pydantic import Field
 
-from cartograph import views
+from cartograph import __version__, views
 from cartograph.service import BROAD, PRECISE, Cartograph, IndexNotFoundError, discover_db
 
 INSTRUCTIONS = """\
@@ -48,7 +48,7 @@ verify by reading the code, not as fact.
 
 server: MCPServer = MCPServer(
     name="cartograph",
-    version="0.1.0",
+    version=__version__,
     title="Cartograph code graph",
     instructions=INSTRUCTIONS,
 )

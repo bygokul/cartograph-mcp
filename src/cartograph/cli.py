@@ -116,7 +116,7 @@ def index(
     table.add_row(
         "edges",
         f"{stats.edges} · {stats.internal_resolution_rate * 100:.1f}% of in-repo call sites "
-        f"resolved · {stats.external_edges} external"
+        f"resolved · {stats.external_sites} external"
         + (
             f" · {result.resolution.module_level_dropped} module-level refs skipped"
             if result.resolution.module_level_dropped

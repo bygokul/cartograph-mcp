@@ -224,7 +224,8 @@ func Normalize(v string) string { return strings.TrimSpace(v) }
     assert found["Reader"] == "interface"
     assert found["Alias"] == "type"
     assert found["Store"] == "struct"
-    assert found["Get"] == "method"
+    # Attached to its receiver's type, not left floating at package level.
+    assert found["Store.Get"] == "method"
     assert found["Normalize"] == "function"
     assert found["Limit"] == "const"
 
@@ -286,3 +287,86 @@ def test_sha256_is_content_addressed(tmp_path: Path) -> None:
     a = parse("m.py", "def f():\n    pass\n")
     b = parse("other.py", "def f():\n    pass\n")
     assert a.sha256 == b.sha256
+
+
+def test_go_methods_are_attached_to_their_receiver() -> None:
+    """Go writes methods at top level, so nesting cannot tell us who owns them.
+
+    Without the receiver hook, `Store.Run` and `Cache.Run` are both just `Run`,
+    and every call to either one is ambiguous forever.
+    """
+    parsed = parse(
+        "svc/x.go",
+        "package svc\n\n"
+        "type Store struct{}\n"
+        "type Cache struct{}\n\n"
+        "func (s *Store) Run() {}\n"
+        "func (c Cache) Run() {}\n"
+        "func Run() {}\n",
+    )
+    found = kinds(parsed)
+    assert found["Store.Run"] == "method"
+    assert found["Cache.Run"] == "method", "a value receiver counts too"
+    assert found["Run"] == "function", "a package-level func keeps its bare name"
+
+
+def test_go_infers_receiver_types_including_struct_fields() -> None:
+    parsed = parse(
+        "svc/x.go",
+        "package svc\n\n"
+        "type Store struct {\n"
+        "\tconn *Conn\n"
+        "}\n\n"
+        "func (s *Store) Run(e Engine) {\n"
+        "\ts.Close()\n"
+        "\ts.conn.Exec()\n"
+        "\te.Start()\n"
+        "\tlocal := &Engine{}\n"
+        "\tlocal.Stop()\n"
+        "}\n",
+    )
+    inferred = {r.dst_name: r.receiver_type for r in parsed.references}
+    assert inferred["s.Close"] == "Store", "the method receiver is a binding like any other"
+    assert inferred["s.conn.Exec"] == "Conn", "one hop through a struct field"
+    assert inferred["e.Start"] == "Engine"
+    assert inferred["local.Stop"] == "Engine", "`&Engine{}` is still an Engine"
+
+
+def test_typescript_infers_from_annotations_and_fields() -> None:
+    parsed = parse(
+        "src/x.ts",
+        "class Store {\n"
+        "  private conn: Conn;\n"
+        "  constructor(conn: Conn) { this.conn = conn; }\n"
+        "  run(e: Engine) {\n"
+        "    this.conn.exec();\n"
+        "    e.start();\n"
+        "    const local: Engine = make();\n"
+        "    local.stop();\n"
+        "  }\n"
+        "}\n",
+    )
+    inferred = {r.dst_name: r.receiver_type for r in parsed.references}
+    assert inferred["this.conn.exec"] == "Conn"
+    assert inferred["e.start"] == "Engine"
+    assert inferred["local.stop"] == "Engine"
+
+
+def test_javascript_infers_from_construction_alone() -> None:
+    """Untyped JS still has one honest signal: `new X()`."""
+    parsed = parse(
+        "src/x.js",
+        "class Store {\n"
+        "  constructor() { this.engine = new Engine(); }\n"
+        "  run() {\n"
+        "    this.engine.start();\n"
+        "    const local = new Engine();\n"
+        "    local.stop();\n"
+        "    mystery.stop();\n"
+        "  }\n"
+        "}\n",
+    )
+    inferred = {r.dst_name: r.receiver_type for r in parsed.references}
+    assert inferred["this.engine.start"] == "Engine"
+    assert inferred["local.stop"] == "Engine"
+    assert inferred["mystery.stop"] is None, "no evidence means no guess"

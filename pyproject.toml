@@ -1,6 +1,6 @@
 [project]
 name = "cartograph-mcp"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Agent-native code intelligence: turn any repo into a queryable code graph over MCP. tree-sitter + SQLite, no embeddings, no API keys."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -40,6 +40,10 @@ dev = [
   "pytest-cov>=5.0",
   "ruff>=0.6",
 ]
+
+[tool.hatch.version]
+# One source of truth for the version; the MCP server reports the same string.
+path = "src/cartograph/__init__.py"
 
 [build-system]
 requires = ["hatchling"]

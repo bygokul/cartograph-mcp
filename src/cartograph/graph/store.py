@@ -16,10 +16,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
-from cartograph.models import Neighbour, ParsedFile, Symbol
+from cartograph.models import PRECISION_FLOOR, Neighbour, ParsedFile, Symbol
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 #: How long a query waits for the indexer's write lock before giving up. Querying
 #: while a reindex runs is normal usage, not an error, so we wait rather than fail.
@@ -45,6 +45,7 @@ class RawRef:
     dst_name: str
     kind: str
     line: int
+    receiver_type: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,17 +101,55 @@ class GraphStore:
         conn.execute("PRAGMA foreign_keys = ON")
         store = cls(conn, db_path)
         if not store._schema_is_current():
+            if store._has_stale_schema():
+                # The index is a *derived* artifact -- everything in it can be
+                # recomputed from the source tree in seconds. So a schema change
+                # rebuilds rather than migrates: hand-written ALTERs are a
+                # long-lived source of subtle corruption, and there is nothing
+                # here worth preserving through one.
+                conn.close()
+                _discard(db_path)
+                conn = sqlite3.connect(db_path, check_same_thread=False, timeout=BUSY_TIMEOUT_S)
+                conn.row_factory = sqlite3.Row
+                conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_S * 1000)}")
+                conn.execute("PRAGMA foreign_keys = ON")
+                store = cls(conn, db_path)
             store._create_schema()
         return store
 
+    def _has_stale_schema(self) -> bool:
+        """True when the file holds a real index written by an older version."""
+        try:
+            row = self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'refs'"
+            ).fetchone()
+        except sqlite3.DatabaseError:
+            return False
+        return row is not None
+
+    #: A column each schema version introduced, checked alongside the stamp.
+    _SHAPE_PROBE = ("refs", "receiver_type")
+
     def _schema_is_current(self) -> bool:
+        """Is this file's schema the one this code expects?
+
+        The version stamp alone is not enough: a half-applied upgrade can leave
+        the stamp bumped while the tables still have the old shape, and then
+        every later open trusts a claim the file cannot honour. So the stamp is
+        confirmed against an actual column the current version introduced.
+        """
         try:
             row = self.conn.execute(
                 "SELECT value FROM meta WHERE key = 'schema_version'"
             ).fetchone()
         except sqlite3.DatabaseError:
             return False  # meta table absent => fresh or pre-schema file
-        return bool(row) and row["value"] == SCHEMA_VERSION
+        if not row or row["value"] != SCHEMA_VERSION:
+            return False
+
+        table, column = self._SHAPE_PROBE
+        columns = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+        return not columns or column in columns
 
     def _create_schema(self) -> None:
         # WAL is persistent, so setting it once at creation is enough -- and it is
@@ -243,9 +282,10 @@ class GraphStore:
             )
 
         self.conn.executemany(
-            "INSERT INTO refs (file_id, src_local, dst_name, kind, line) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO refs (file_id, src_local, dst_name, kind, line, receiver_type) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
             [
-                (file_id, r.src_local_qualname, r.dst_name, r.kind, r.line)
+                (file_id, r.src_local_qualname, r.dst_name, r.kind, r.line, r.receiver_type)
                 for r in parsed.references
             ],
         )
@@ -302,9 +342,10 @@ class GraphStore:
                 dst_name=row["dst_name"],
                 kind=row["kind"],
                 line=row["line"],
+                receiver_type=row["receiver_type"],
             )
             for row in self.conn.execute(
-                "SELECT id, file_id, src_local, dst_name, kind, line FROM refs"
+                "SELECT id, file_id, src_local, dst_name, kind, line, receiver_type FROM refs"
             )
         ]
 
@@ -463,12 +504,22 @@ class GraphStore:
     # -- traversal -----------------------------------------------------------
 
     def callers(
-        self, symbol_id: int, *, depth: int = 2, min_confidence: float = 0.5, limit: int = 50
+        self,
+        symbol_id: int,
+        *,
+        depth: int = 2,
+        min_confidence: float = PRECISION_FLOOR,
+        limit: int = 50,
     ) -> list[Neighbour]:
         return self._traverse(symbol_id, depth, min_confidence, limit, direction="up")
 
     def callees(
-        self, symbol_id: int, *, depth: int = 2, min_confidence: float = 0.5, limit: int = 50
+        self,
+        symbol_id: int,
+        *,
+        depth: int = 2,
+        min_confidence: float = PRECISION_FLOOR,
+        limit: int = 50,
     ) -> list[Neighbour]:
         return self._traverse(symbol_id, depth, min_confidence, limit, direction="down")
 
@@ -616,14 +667,25 @@ class GraphStore:
         for table in ("files", "symbols", "edges", "imports", "refs"):
             row = self.conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()
             out[table] = int(row["c"])
+        # Resolution is counted over *call sites*, not edges, and only a
+        # confident edge counts. Counting edges rewards exactly the wrong thing:
+        # an ambiguous site emits one edge per candidate, so six guesses used to
+        # score as six successes and the headline rate went *up* the less the
+        # resolver knew.
         row = self.conn.execute(
-            "SELECT COUNT(*) AS c FROM edges WHERE dst_id IS NOT NULL"
+            "SELECT COUNT(*) AS c FROM (SELECT DISTINCT src_id, dst_name, line FROM edges)"
         ).fetchone()
-        out["resolved_edges"] = int(row["c"])
+        out["call_sites"] = int(row["c"])
         row = self.conn.execute(
-            "SELECT COUNT(*) AS c FROM edges WHERE reason = 'external'"
+            "SELECT COUNT(*) AS c FROM (SELECT DISTINCT src_id, dst_name, line FROM edges "
+            f"WHERE dst_id IS NOT NULL AND confidence >= {PRECISION_FLOOR})"
         ).fetchone()
-        out["external_edges"] = int(row["c"])
+        out["resolved_sites"] = int(row["c"])
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM (SELECT DISTINCT src_id, dst_name, line FROM edges "
+            "WHERE reason = 'external')"
+        ).fetchone()
+        out["external_sites"] = int(row["c"])
         row = self.conn.execute("SELECT COALESCE(SUM(lines), 0) AS c FROM files").fetchone()
         out["lines"] = int(row["c"])
         return out
@@ -670,6 +732,13 @@ def _to_symbol(row: sqlite3.Row) -> Symbol:
         docstring=row["docstring"],
         rank=row["rank"],
     )
+
+
+def _discard(db_path: Path) -> None:
+    """Remove a stale index and its WAL sidecars."""
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(str(db_path) + suffix)
+        candidate.unlink(missing_ok=True)
 
 
 def _placeholders(items: Sequence[object]) -> str:

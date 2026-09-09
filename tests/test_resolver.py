@@ -557,3 +557,169 @@ def test_resolution_is_counted_per_call_site_not_per_edge(tmp_path: Path) -> Non
     assert stats.edges == 3, "the candidates are all kept"
     assert stats.resolved_sites == 0, "three guesses are not an answer"
     assert stats.resolution_rate == 0.0
+
+
+# ---------------------------------------------------------------------------
+# inheritance
+# ---------------------------------------------------------------------------
+
+
+def test_self_call_finds_a_method_on_the_base_class(tmp_path: Path) -> None:
+    """The commonest shape in class-heavy Python, and it used to be a name match.
+
+    The `inherits` edges needed to answer it properly were already in the graph.
+    """
+    db = build(
+        tmp_path,
+        {
+            "m.py": (
+                "class Base:\n"
+                "    def helper(self):\n"
+                "        pass\n"
+                "\n"
+                "class Child(Base):\n"
+                "    def run(self):\n"
+                "        self.helper()\n"
+            )
+        },
+    )
+    edge = find(edges_of(db), "Child.run", "self.helper")
+    assert edge["reason"] == "inherited"
+    assert edge["dst"] == "m:Base.helper"
+
+
+def test_a_direct_definition_beats_the_inherited_one(tmp_path: Path) -> None:
+    """Overriding must win, or every override would report the wrong body."""
+    db = build(
+        tmp_path,
+        {
+            "m.py": (
+                "class Base:\n"
+                "    def helper(self):\n"
+                "        pass\n"
+                "\n"
+                "class Child(Base):\n"
+                "    def helper(self):\n"
+                "        pass\n"
+                "    def run(self):\n"
+                "        self.helper()\n"
+            )
+        },
+    )
+    edge = find(edges_of(db), "Child.run", "self.helper")
+    assert edge["reason"] == "receiver-type"
+    assert edge["dst"] == "m:Child.helper"
+
+
+def test_inheritance_is_walked_transitively(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "m.py": (
+                "class A:\n"
+                "    def deep(self):\n"
+                "        pass\n"
+                "\n"
+                "class B(A):\n"
+                "    pass\n"
+                "\n"
+                "class C(B):\n"
+                "    def run(self):\n"
+                "        self.deep()\n"
+            )
+        },
+    )
+    assert find(edges_of(db), "C.run", "self.deep")["dst"] == "m:A.deep"
+
+
+def test_a_cyclic_hierarchy_terminates(tmp_path: Path) -> None:
+    """Nonsense input must not hang the indexer.
+
+    `class A(B)` / `class B(A)` is not valid Python, but a half-written file on
+    disk is exactly what an editor-triggered reindex sees.
+    """
+    db = build(
+        tmp_path,
+        {"m.py": "class A(B):\n    def run(self):\n        self.gone()\n\nclass B(A):\n    pass\n"},
+    )
+    assert edges_of(db), "the file must still produce a graph"
+
+
+def test_a_closed_hierarchy_without_the_member_refuses(tmp_path: Path) -> None:
+    """Knowing the whole hierarchy means absence is an answer, not a shrug.
+
+    `self.helper()` inside a class whose every ancestor is in this repo, none of
+    which defines `helper`, must not be matched to an unrelated module-level
+    function that happens to share the name.
+    """
+    db = build(
+        tmp_path,
+        {
+            "m.py": (
+                "def helper():\n"
+                "    pass\n"
+                "\n"
+                "class Base:\n"
+                "    pass\n"
+                "\n"
+                "class Child(Base):\n"
+                "    def run(self):\n"
+                "        self.helper()\n"
+            )
+        },
+    )
+    edge = find(edges_of(db), "Child.run", "self.helper")
+    assert edge["dst"] is None
+    assert edge["reason"] == "unresolved"
+
+
+def test_an_open_hierarchy_still_falls_through(tmp_path: Path) -> None:
+    """A base we cannot see means absence proves nothing, so keep guessing.
+
+    Subclassing `BaseModel` or `http.Handler` is the normal case; refusing there
+    would trade a weak answer for no answer at all.
+    """
+    db = build(
+        tmp_path,
+        {
+            "m.py": (
+                "from thirdparty import BaseModel\n"
+                "\n"
+                "def helper():\n"
+                "    pass\n"
+                "\n"
+                "class Child(BaseModel):\n"
+                "    def run(self):\n"
+                "        self.helper()\n"
+            )
+        },
+    )
+    edge = find(edges_of(db), "Child.run", "self.helper")
+    assert edge["reason"] != "unresolved", "an unknown base must not license a refusal"
+
+
+def test_only_a_pinned_owner_may_refuse(tmp_path: Path) -> None:
+    """A receiver that merely matched some container's bare name cannot refuse.
+
+    gin has both a `render.JSON` struct and a `binding.JSON` variable. Treating
+    the struct as the owner of `JSON.Bind` and then *suppressing* the answer is
+    worse than offering a weak one, because nothing downstream can correct it.
+    """
+    db = build(
+        tmp_path,
+        {
+            "a/__init__.py": "",
+            "a/render.py": "class Thing:\n    pass\n",
+            "b/__init__.py": "",
+            "b/other.py": "class Thing:\n    pass\n",
+            "b/use.py": "def go():\n    Thing.method()\n",
+            "b/impl.py": "class Real:\n    def method(self):\n        pass\n",
+        },
+    )
+    edge = find(edges_of(db), "go", "Thing.method")
+    assert edge["reason"] != "unresolved", "an ambiguous owner name must not refuse"
+
+
+def test_inherited_sits_between_a_direct_hit_and_locality() -> None:
+    assert CONFIDENCE["inherited"] < CONFIDENCE["receiver-type"]
+    assert CONFIDENCE["inherited"] > CONFIDENCE["same-file"]

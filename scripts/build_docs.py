@@ -125,6 +125,14 @@ TEMPLATE = """<!doctype html>
   dataflow. A wrong inferred type produces a confident edge pointing at the wrong function, and
   an agent acts on it — strictly worse than an honest <code>unresolved</code>. So a variable
   reassigned to a second type keeps its first binding, and a real union binds nothing.</p>
+  <p>Inheritance is answered from the <code>inherits</code> edges the graph already stored:
+  once a rule names the receiver's owner and finds no member on it directly, its declared bases
+  are walked breadth-first. That is worth <strong>+6.9 points</strong> on django and
+  <strong>+5.8</strong> on flask — the mirror image of inference, which pays on annotated code
+  and does almost nothing for class-heavy dynamic Python.</p>
+  <p>Knowing a whole hierarchy also licenses a <em>refusal</em>: if the owner is pinned, every
+  ancestor is in the repo, and none defines the member, the answer is genuinely not here, and
+  matching a same-named module function would be inventing one.</p>
   <p class="note">Locality is not evidence about ownership either. Same-package name matches
   used to be broken by a deterministic sort, which produced confident but arbitrary edges — on
   gin, <code>w.Header().Get</code> resolved to <code>Params.Get</code>. Measured against the
@@ -178,9 +186,11 @@ claude mcp add cartograph -- cartograph serve ~/code/my-repo</code></pre>
     one attribute hop, within a file. A receiver whose type is never written down —
     <code>app.config.get(...)</code> — stays unresolved, which is most of what remains on
     untyped Python.</li>
-    <li><strong>Inheritance is not walked.</strong> <code>self.method()</code> defined on a base
-    class resolves through the locality rules rather than the <code>inherits</code> edges the
-    graph already stores.</li>
+    <li><strong>Inheritance is walked, but not linearised.</strong> Bases are searched
+    breadth-first, which matches C3 for single inheritance but can pick a different branch of
+    a diamond than the interpreter would.</li>
+    <li><strong>Interface dispatch is not modelled.</strong> A call through a Go interface or an
+    abstract base resolves to no single implementation.</li>
     <li><strong>Dynamic dispatch is invisible.</strong> <code>getattr(obj, name)()</code>,
     decorator registries and DI containers produce no edges.</li>
     <li><strong>No cross-language edges.</strong> A TypeScript frontend calling a Python
@@ -340,9 +350,9 @@ TOOLS = [
 #: *call site* at or above the precision floor -- see the README on why counting
 #: edges instead made the number go up the less the resolver knew.
 BENCHMARKS = [
-    ("django", 2977, 534, 45508, 249274, "14.6s", "1.13s", 30.9),
-    ("gin (Go)", 98, 24, 1610, 10012, "0.51s", "0.05s", 74.7),
-    ("flask", 83, 18, 1624, 4248, "0.27s", "0.04s", 31.4),
+    ("django", 2977, 534, 45508, 243098, "12.8s", "0.98s", 37.8),
+    ("gin (Go)", 98, 24, 1610, 10006, "0.40s", "0.04s", 74.0),
+    ("flask", 83, 18, 1624, 4184, "0.24s", "0.03s", 37.2),
 ]
 
 

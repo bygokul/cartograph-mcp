@@ -115,6 +115,7 @@ Without a type checker you cannot *know* that `store.who_calls()` means `GraphSt
 |---|---|---|
 | `inferred-type` | 0.97 | the receiver's type was inferred locally |
 | `receiver-type` | 0.96 | `Foo.bar()` where `Foo` is a known container |
+| `inherited` | 0.955 | the owner's **base class** defines it |
 | `same-file` | 0.95 | the definition is right there in scope |
 | `import` | 0.90 | the file explicitly imported this name |
 | `same-module` | 0.75 | sibling file in the same package |
@@ -165,13 +166,23 @@ How wrong were those ties? Edges that local inference now types at 0.97 make a u
 
 So the guard leaves the provably-correct half alone and withdraws from a population with a measured **one-in-three error rate** — which is well below what a ≥0.5 edge is supposed to promise.
 
-### 4. Counting resolution per call site, not per edge
+### 4. Inheritance, using edges the graph already had
+
+`self.method()` where `method` lives on a base class is the single most common call shape in class-heavy Python, and it used to fall through to the locality rules — that is, to a name match. But the `inherits` edges needed to answer it properly were already being extracted.
+
+So once a rule identifies the receiver's owner and finds no member on it directly, Cartograph walks that owner's declared bases breadth-first. That approximates Python's C3 linearisation and matches it exactly for single inheritance; a diamond can pick a different branch than the interpreter would, which is why `inherited` sits *below* a direct hit rather than beside one. A visited set makes a cyclic hierarchy — `class A(B)` / `class B(A)`, which a half-saved file really does produce — terminate instead of loop.
+
+The more interesting half is what this licenses the resolver to *refuse*. If the owner is pinned, its entire ancestry is present in the repo, and none of it defines the member, then the answer is genuinely not here — and matching an unrelated module-level function of the same name would be inventing one. That refusal is deliberately restricted to a **pinned** owner, meaning exactly one container in the repo answers to that name. gin has both a `render.JSON` struct and a `binding.JSON` variable; treating the struct as the owner of `JSON.Bind` and then *suppressing* the answer is worse than offering a weak one, because nothing downstream can correct it. ([test](tests/test_resolver.py))
+
+Worth **+6.9 points** on django and **+5.8** on flask.
+
+### 5. Counting resolution per call site, not per edge
 
 An ambiguous call site emits one edge per candidate. Counting *edges* therefore scored six guesses as six successes, and the headline rate went **up** the less the resolver knew. Cartograph now counts **call sites**, and a site counts as resolved only if its winning edge is at or above the 0.5 precision line. ([test](tests/test_resolver.py))
 
 That correction is why the numbers below are lower than earlier versions of this README claimed — flask was never at 87%; it was at 28%, and the extra was ambiguity being counted as success.
 
-### 5. Parsing is incremental; resolution never is
+### 6. Parsing is incremental; resolution never is
 
 A file is reparsed only when its sha256 moves. But raw references are stored as *facts* in a `refs` table, and `edges` is recomputed as a pure function of (refs × symbols) whenever anything changed.
 
@@ -179,19 +190,19 @@ This is what makes "reindex after every edit" trustworthy. If resolution were al
 
 The cost is real, so there is exactly one safe shortcut: if no file was added, reparsed, or removed, both input tables are unchanged and resolution is provably identical — so it is skipped. That took a no-op reindex of Django from **7.5s to 0.67s** with a byte-identical graph.
 
-### 6. PageRank instead of embeddings
+### 7. PageRank instead of embeddings
 
 "Which `get` did you mean?" is a *structural* question. The `get` that forty call sites depend on is the one the agent wants, and the call graph already knows that. So symbol ranking is weighted PageRank over the call graph — stable, explainable, and free. No model, no index build, no vector store.
 
 `related_symbols` extends the same idea: personalized PageRank seeded on one symbol, treating the graph as undirected, because when you are about to change a function both its callers and its callees are relevant context. It is the structural analogue of semantic search, and it needs no embeddings.
 
-### 7. Tools return Markdown, not JSON, under a token budget
+### 8. Tools return Markdown, not JSON, under a token budget
 
 The consumer is a context window. A 40-symbol JSON array spends thousands of tokens on braces and repeated keys, and the model reformats it anyway. Every view here is compact Markdown with a hard token budget.
 
 Critically, **every truncation is announced**. An agent handed 20 of 87 callers with no marker will confidently conclude the other 67 do not exist, and then delete something.
 
-### 8. Traversal runs in SQLite, not Python
+### 9. Traversal runs in SQLite, not Python
 
 `who_calls` at depth 4 is a recursive CTE, so the whole traversal stays inside SQLite's C loop. On Django's 252k-edge graph that is ~5ms. Pulling the edge table into Python to walk it would not be.
 
@@ -203,34 +214,38 @@ Real repositories, M-series laptop, single process. Cold = full index from scrat
 
 | Repo | Files | KLOC | Symbols | Edges | Cold | Warm | DB | Internal resolution |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| [django](https://github.com/django/django) | 2,977 | 534 | 45,508 | 249,274 | 14.6s | 1.13s | 80 MB | 30.9% |
-| [gin](https://github.com/gin-gonic/gin) (Go) | 98 | 24 | 1,610 | 10,012 | 0.51s | 0.05s | 2.7 MB | 74.7% |
-| [flask](https://github.com/pallets/flask) | 83 | 18 | 1,624 | 4,248 | 0.27s | 0.04s | 1.7 MB | 31.4% |
+| [django](https://github.com/django/django) | 2,977 | 534 | 45,508 | 243,098 | 12.8s | 0.98s | 80 MB | 37.8% |
+| [gin](https://github.com/gin-gonic/gin) (Go) | 98 | 24 | 1,610 | 10,006 | 0.40s | 0.04s | 2.7 MB | 74.0% |
+| [flask](https://github.com/pallets/flask) | 83 | 18 | 1,624 | 4,184 | 0.24s | 0.03s | 1.7 MB | 37.2% |
 
 Query latency (median of 5, warm):
 
 | Repo | `find_symbol` | `who_calls` d3 | `blast_radius` | `architecture_overview` |
 |---|--:|--:|--:|--:|
-| django | 15.5ms | 6.7ms | 13.9ms | 307.9ms |
-| gin | 0.4ms | 1.6ms | 2.5ms | 10.2ms |
-| flask | 0.5ms | 1.2ms | 1.5ms | 4.3ms |
+| django | 13.3ms | 10.9ms | 11.7ms | 246.4ms |
+| gin | 0.4ms | 1.5ms | 2.3ms | 8.5ms |
+| flask | 0.4ms | 0.5ms | 1.0ms | 4.0ms |
 
 Reproduce with `scripts/bench.py`.
 
-### What type inference changed
+### What the resolver changes bought
 
-Both columns use the per-call-site metric described above, so they are comparable to each other but *not* to the inflated figures earlier versions of this README quoted.
+Every column uses the per-call-site metric described above, so they are comparable to each other but *not* to the inflated figures earlier versions of this README quoted.
 
-| Repo | Before | After | Why |
-|---|--:|--:|---|
-| **cartograph** (self) | 48.1% | **63.6%** | fully annotated; almost every receiver is inferable |
-| flask | 28.3% | **31.4%** | untyped Python: most receivers are never written down |
-| django | 29.7% | **30.9%** | same, at scale |
-| gin (Go) | 82.2% | **74.7%** | 955 exact edges gained; 563 coin-flips withdrawn |
+| Repo | v0.1 | + inference | + inheritance |
+|---|--:|--:|--:|
+| **cartograph** (self) | 48.1% | 63.6% | **63.7%** |
+| django | 29.7% | 30.9% | **37.8%** |
+| flask | 28.3% | 31.4% | **37.2%** |
+| gin (Go) | 82.2% | 74.7% | **74.0%** |
 
-The spread is the finding, not a disappointment: **inference pays in proportion to how much a codebase writes its types down.** Cartograph annotates everything and gains 15 points. Flask and Django annotate almost nothing, so `app.config.get(...)` stays unknowable and the ceiling barely moves — a limit of the source, not of the parser.
+The spread is the finding, not a disappointment.
 
-Go is the interesting one. It gains 955 `inferred-type` edges *and* still goes down, because the ambiguity guard withdrew 563 same-package name matches that were previously counted as confident. Measured against the inference-labelled set, one in three of those was pointing at the wrong receiver. Trading 563 confident-and-often-wrong edges for 955 exact ones and an honest `ambiguous` is the trade this tool exists to make.
+**Inference pays in proportion to how much a codebase writes its types down.** Cartograph annotates everything and gains 15 points from it. Flask and Django annotate almost nothing, so `app.config.get(...)` stays unknowable and inference alone barely moves them — a limit of the source, not of the parser.
+
+**Inheritance pays in proportion to how much a codebase uses classes**, which is the mirror image: it is worth ~6–7 points on Django and Flask and almost nothing on the fully-annotated, composition-heavy cartograph. The two features cover each other's blind spot, which is why both are here.
+
+**Go goes down, on purpose.** It gains 955 `inferred-type` edges and still loses ground, because the ambiguity guard withdrew 563 same-package name matches that had been counted as confident. Measured against the inference-labelled set, one in three of those pointed at the wrong receiver. Trading 563 confident-and-often-wrong edges for 955 exact ones and an honest `ambiguous` is the trade this tool exists to make.
 
 ---
 
@@ -283,7 +298,7 @@ Subclass `LanguageAdapter` (~40 lines) and drop in a `.scm` file. `GoAdapter` is
 ```bash
 git clone https://github.com/GokulRaj2210/cartograph-mcp && cd cartograph-mcp
 uv sync
-uv run pytest -q          # 241 tests
+uv run pytest -q          # 249 tests
 uv run ruff check .
 uv run mypy               # strict
 ```
@@ -312,9 +327,10 @@ Stated plainly, because a code-intelligence tool that oversells its precision is
 - **Cross-language edges are not tracked.** A TypeScript frontend calling a Python endpoint is two disconnected subgraphs.
 - **Definitions only, not every reference.** A symbol used as a value (passed as a callback) is weaker in the graph than one that is called.
 
-- **Inheritance is not walked.** `self.method()` where the method lives on a base class resolves through the same-file/same-module rules rather than the `inherits` edges the graph already stores.
+- **Inheritance is walked, but not linearised.** Base classes are searched breadth-first, which matches Python's C3 order for single inheritance but can pick a different branch of a diamond than the interpreter would.
+- **Interface dispatch is not modelled.** A call through a Go interface or an abstract base resolves to no single implementation, and is reported as ambiguous or unresolved rather than fanned out over implementers.
 
-Roadmap: MRO-aware resolution using the `inherits` edges, Rust and Java adapters, optional LSP enrichment for exact resolution where a language server is available, and a `--changed-since <ref>` mode for PR-scoped blast radius.
+Roadmap: fanning interface calls out over their implementers, Rust and Java adapters, optional LSP enrichment for exact resolution where a language server is available, and a `--changed-since <ref>` mode for PR-scoped blast radius.
 
 ---
 

@@ -39,6 +39,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from cartograph.graph.store import GraphStore, RawRef, SymbolRow
+from cartograph.indexer.bindings import SELF_NAMES
 from cartograph.models import PRECISION_FLOOR
 
 #: (src_id, dst_id, dst_name, kind, line, confidence, reason)
@@ -50,6 +51,10 @@ EdgeTuple = tuple[int, int | None, str, str, int, float, str]
 CONFIDENCE = {
     "inferred-type": 0.97,
     "receiver-type": 0.96,
+    # Below a direct hit because a breadth-first walk of declared bases only
+    # approximates C3 linearisation; above the locality rules because it is a
+    # derivation from real `inherits` edges rather than a name match.
+    "inherited": 0.955,
     "same-file": 0.95,
     "import": 0.90,
     "same-module": 0.75,
@@ -159,6 +164,19 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
         if sym.kind in _CONTAINER_KINDS:
             containers[sym.name].append(sym)
 
+    # Container name -> the names it inherits from, straight out of the
+    # `inherits` references the extractor already stages. Keyed on the bare name
+    # for the same reason members_of is: a base is written as the source spells
+    # it, not as a qualname.
+    bases_of: dict[str, list[str]] = defaultdict(list)
+    for ref in refs:
+        if ref.kind != "inherits" or not ref.src_local:
+            continue
+        base = ref.dst_name.rsplit(".", 1)[-1]
+        owner = ref.src_local.rsplit(".", 1)[-1]
+        if base != owner and base not in bases_of[owner]:
+            bases_of[owner].append(base)
+
     # file_id -> {local alias: (target_file_id, imported symbol name or None)}
     aliases: dict[int, dict[str, tuple[int | None, str | None]]] = defaultdict(dict)
     # file_id -> {names known to come from outside the repo}
@@ -207,6 +225,7 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
             containers=containers,
             aliases=aliases,
             members_of=members_of,
+            bases_of=bases_of,
             external_names=external_names,
             prefer_kinds=prefer,
             symbol_module=module_by_file.get(ref.file_id),
@@ -276,6 +295,7 @@ def _rank_candidates(
     containers: dict[str, list[SymbolRow]],
     aliases: dict[int, dict[str, tuple[int | None, str | None]]],
     members_of: dict[str, dict[str, list[SymbolRow]]],
+    bases_of: dict[str, list[str]],
     external_names: dict[int, set[str]],
     prefer_kinds: frozenset[str] | None,
     symbol_module: str | None,
@@ -286,18 +306,23 @@ def _rank_candidates(
     # are looking it up on a type we actually know. It also lets us say
     # "external" with confidence instead of "unresolved" -- `self.conn.execute`
     # where `conn: sqlite3.Connection` is not a mystery, it is stdlib.
+    #
+    # Owners identified along the way are remembered so rule 2 can walk their
+    # bases. `pinned` is the subset we are sure names *this* type rather than
+    # something that merely shares its name -- see the note on rule 2's refusal.
+    owners: list[str] = []
+    pinned: list[str] = []
     if ref.receiver_type:
         receiver_root = ref.receiver_type.split(".", 1)[0]
-        members = members_of.get(ref.receiver_type.rsplit(".", 1)[-1], {}).get(tail, [])
+        owner = ref.receiver_type.rsplit(".", 1)[-1]
+        members = members_of.get(owner, {}).get(tail, [])
         if members:
             return [_pick(members)], "inferred-type"
         if receiver_root in external_names.get(ref.file_id, frozenset()):
             return [], "external"
-    # Rules 0 and 1 are the only ones that can identify a receiver's owner, and
-    # both return as soon as they do. So any qualified call still being resolved
-    # below this line has an owner we failed to name -- see _spans_owners for
-    # why that forbids the locality rules from breaking a multi-owner tie.
-    owner_unknown = receiver is not None
+        owners.append(owner)
+        if _names_one_container(owner, containers):
+            pinned.append(owner)
 
     global_matches = by_name.get(tail, [])
     if prefer_kinds:
@@ -319,24 +344,65 @@ def _rank_candidates(
             members = by_container.get(receiver_tail, {}).get(tail, [])
             if members:
                 return [_pick(members)], "receiver-type"
-        if receiver_tail in ("self", "this", "cls"):
+            owners.append(receiver_tail)
+        if receiver_tail in SELF_NAMES:
             # Stay inside the enclosing container when we can name it.
-            owner = (
+            enclosing = (
                 (ref.src_local or "").rsplit(".", 1)[0] if "." in (ref.src_local or "") else None
             )
-            if owner:
-                members = by_container.get(owner, {}).get(tail, [])
+            if enclosing:
+                members = by_container.get(enclosing, {}).get(tail, [])
                 if members:
                     return [_pick(members)], "receiver-type"
+                owners.append(enclosing)
+                # `self` names the class this code is written in, so unless the
+                # repo has two classes of that name, we know exactly whose
+                # hierarchy we just searched.
+                if _names_one_container(enclosing, containers):
+                    pinned.append(enclosing)
 
-    # 2. same file
+    # 2. an owner we identified *inherits* the member.
+    #
+    # `self.method()` where `method` lives on a base class is the single most
+    # common call shape in class-heavy Python, and until now it fell through to
+    # the locality rules -- which is to say, to a name match. The `inherits`
+    # edges needed to answer it properly were already in the graph.
+    #
+    # The walk is breadth-first over declared bases, which approximates Python's
+    # C3 linearisation and matches it exactly for single inheritance. Diamonds
+    # can pick a different branch than the interpreter would; that is why this
+    # sits below a direct hit rather than beside one.
+    for owner in owners:
+        inherited = _inherited_member(owner, tail, by_container, bases_of)
+        if inherited:
+            return [_pick(inherited)], "inherited"
+
+    # An owner we could *pin*, whose bases are all present in the repo, and which
+    # still does not have this member: the answer is genuinely not here. Falling
+    # through to a same-file name match would be inventing one.
+    #
+    # Only pinned owners may refuse. A receiver that merely matched some
+    # container's bare name might be a different type entirely -- gin has a
+    # `render.JSON` struct and a `binding.JSON` variable -- and a wrong owner
+    # that *suppresses* answers is worse than a wrong owner that offers one,
+    # because there is nothing left for a later rule to correct.
+    if pinned and all(_hierarchy_is_closed(o, containers, bases_of) for o in pinned):
+        return [], "unresolved"
+
+    # Rules 0-2 are the only ones that can identify a receiver's owner, and they
+    # all return as soon as they do. So any qualified call still being resolved
+    # below this line has an owner we failed to name -- see _spans_owners for
+    # why that forbids the locality rules from breaking a multi-owner tie.
+    owner_unknown = receiver is not None
+
+    # 3. same file
     local = [s for s in by_file.get(ref.file_id, {}).get(tail, []) if s in global_matches]
     if local:
         if owner_unknown and _spans_owners(local):
             return _ordered(local), "ambiguous"
         return [_pick(local)], "same-file"
 
-    # 3. explicit import in this file
+    # 4. explicit import in this file
     file_aliases = aliases.get(ref.file_id, {})
     for alias_key in filter(None, (receiver, tail)):
         entry = file_aliases.get(alias_key)
@@ -354,7 +420,7 @@ def _rank_candidates(
                 if scoped:
                     return [_pick(scoped)], "import"
 
-    # 4. same module (sibling files in the same package)
+    # 5. same module (sibling files in the same package)
     if symbol_module:
         siblings = [
             s for s in by_module.get(symbol_module, {}).get(tail, []) if s in global_matches
@@ -364,7 +430,7 @@ def _rank_candidates(
                 return _ordered(siblings), "ambiguous"
             return [_pick(siblings)], "same-module"
 
-    # 5. unique repo-wide name.
+    # 6. unique repo-wide name.
     #
     # A *qualified* call whose receiver we could not type (`seen.add(...)`,
     # `buf.write(...)`) is a much weaker signal than a bare call: the receiver is
@@ -375,7 +441,7 @@ def _rank_candidates(
     if len(global_matches) == 1:
         return [global_matches[0]], "name-only" if receiver else "unique-global"
 
-    # 6. ambiguous: keep several low-confidence edges rather than guessing one
+    # 7. ambiguous: keep several low-confidence edges rather than guessing one
     return _ordered(global_matches), "ambiguous"
 
 
@@ -386,6 +452,63 @@ def _pick(candidates: list[SymbolRow]) -> SymbolRow:
 
 def _ordered(candidates: list[SymbolRow]) -> list[SymbolRow]:
     return sorted(candidates, key=lambda s: (s.kind != "function", s.qualname))
+
+
+def _names_one_container(name: str, containers: dict[str, list[SymbolRow]]) -> bool:
+    """True when exactly one container in the repo answers to this name."""
+    return len(containers.get(name, ())) == 1
+
+
+def _inherited_member(
+    owner: str,
+    tail: str,
+    by_container: dict[str, dict[str, list[SymbolRow]]],
+    bases_of: dict[str, list[str]],
+    limit: int = 32,
+) -> list[SymbolRow]:
+    """Find `tail` on `owner`'s ancestors, breadth-first over declared bases.
+
+    Not `owner` itself: the caller has already tried that, and this rule is
+    worth less precisely because it is one derivation removed. The visited set
+    makes a cyclic or diamond hierarchy terminate instead of looping.
+    """
+    seen = {owner}
+    queue = list(bases_of.get(owner, ()))
+    while queue and len(seen) < limit:
+        base = queue.pop(0)
+        if base in seen:
+            continue
+        seen.add(base)
+        members = by_container.get(base, {}).get(tail, [])
+        if members:
+            return members
+        queue.extend(bases_of.get(base, ()))
+    return []
+
+
+def _hierarchy_is_closed(
+    owner: str,
+    containers: dict[str, list[SymbolRow]],
+    bases_of: dict[str, list[str]],
+    limit: int = 32,
+) -> bool:
+    """True when every ancestor of `owner` is a container defined in this repo.
+
+    Only then does "the member is not in this hierarchy" mean "the member is not
+    ours". A class inheriting from `BaseModel` or `http.Handler` has ancestors we
+    cannot see, so absence there proves nothing and the cascade must go on.
+    """
+    seen = {owner}
+    queue = list(bases_of.get(owner, ()))
+    while queue and len(seen) < limit:
+        base = queue.pop(0)
+        if base in seen:
+            continue
+        seen.add(base)
+        if base not in containers:
+            return False
+        queue.extend(bases_of.get(base, ()))
+    return owner in containers
 
 
 def _owner_of(symbol: SymbolRow) -> str | None:

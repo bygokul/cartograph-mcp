@@ -156,5 +156,5 @@ def test_page_states_its_limitations(page: str) -> None:
     the code, so the limits are asserted rather than trusted.
     """
     assert "Type inference is local only" in page
-    assert "Inheritance is not walked" in page
+    assert "Interface dispatch is not modelled" in page
     assert "Dynamic dispatch is invisible" in page

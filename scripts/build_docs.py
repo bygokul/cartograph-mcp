@@ -130,9 +130,12 @@ TEMPLATE = """<!doctype html>
   are walked breadth-first. That is worth <strong>+6.9 points</strong> on django and
   <strong>+5.8</strong> on flask — the mirror image of inference, which pays on annotated code
   and does almost nothing for class-heavy dynamic Python.</p>
-  <p>Knowing a whole hierarchy also licenses a <em>refusal</em>: if the owner is pinned, every
-  ancestor is in the repo, and none defines the member, the answer is genuinely not here, and
-  matching a same-named module function would be inventing one.</p>
+  <p>Once a pinned owner's whole ancestry has been searched, where that ancestry <em>ends</em>
+  is itself the answer. Entirely inside the repo, and the member is genuinely not ours. At a
+  third-party base, and the member is <code>unittest</code>&rsquo;s &mdash; django&rsquo;s
+  <code>self.assertEqual</code> reaches <code>unittest.TestCase</code> through several in-repo
+  base classes, and 15,360 call sites move from &ldquo;no idea&rdquo; to a correct, specific
+  answer. At a name we cannot account for, absence proves nothing and the cascade goes on.</p>
   <p class="note">Locality is not evidence about ownership either. Same-package name matches
   used to be broken by a deterministic sort, which produced confident but arbitrary edges — on
   gin, <code>w.Header().Get</code> resolved to <code>Params.Get</code>. Measured against the
@@ -350,9 +353,9 @@ TOOLS = [
 #: *call site* at or above the precision floor -- see the README on why counting
 #: edges instead made the number go up the less the resolver knew.
 BENCHMARKS = [
-    ("django", 2977, 534, 45508, 243098, "12.8s", "0.98s", 37.8),
-    ("gin (Go)", 98, 24, 1610, 10006, "0.40s", "0.04s", 74.0),
-    ("flask", 83, 18, 1624, 4184, "0.24s", "0.03s", 37.2),
+    ("django", 2977, 534, 45508, 241278, "12.5s", "1.82s", 42.7),
+    ("gin (Go)", 98, 24, 1610, 10006, "0.45s", "0.04s", 74.0),
+    ("flask", 83, 18, 1624, 4175, "0.25s", "0.04s", 37.3),
 ]
 
 

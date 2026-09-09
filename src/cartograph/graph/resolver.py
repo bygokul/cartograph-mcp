@@ -164,19 +164,6 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
         if sym.kind in _CONTAINER_KINDS:
             containers[sym.name].append(sym)
 
-    # Container name -> the names it inherits from, straight out of the
-    # `inherits` references the extractor already stages. Keyed on the bare name
-    # for the same reason members_of is: a base is written as the source spells
-    # it, not as a qualname.
-    bases_of: dict[str, list[str]] = defaultdict(list)
-    for ref in refs:
-        if ref.kind != "inherits" or not ref.src_local:
-            continue
-        base = ref.dst_name.rsplit(".", 1)[-1]
-        owner = ref.src_local.rsplit(".", 1)[-1]
-        if base != owner and base not in bases_of[owner]:
-            bases_of[owner].append(base)
-
     # file_id -> {local alias: (target_file_id, imported symbol name or None)}
     aliases: dict[int, dict[str, tuple[int | None, str | None]]] = defaultdict(dict)
     # file_id -> {names known to come from outside the repo}
@@ -189,6 +176,32 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
                 external_names[imp.file_id].add(key)
                 # `import a.b.c` binds the root name too.
                 external_names[imp.file_id].add(imp.module.split(".", 1)[0].split("/", 1)[0])
+
+    # Container name -> the names it inherits from, straight out of the
+    # `inherits` references the extractor already stages. Keyed on the bare name
+    # for the same reason members_of is: a base is written as the source spells
+    # it, not as a qualname.
+    #
+    # Built after the import indexes because a base that came from outside the
+    # repo is worth recording separately: it is the difference between "this
+    # method is nowhere" and "this method is unittest's".
+    bases_of: dict[str, list[tuple[str, bool]]] = defaultdict(list)
+    for ref in refs:
+        if ref.kind != "inherits" or not ref.src_local:
+            continue
+        base = ref.dst_name.rsplit(".", 1)[-1]
+        owner = ref.src_local.rsplit(".", 1)[-1]
+        if base == owner:
+            continue
+        outside: frozenset[str] | set[str] = external_names.get(ref.file_id, frozenset())
+        # Externality is recorded per *edge*, not per name, and that is the
+        # whole point. Bare names collide: django has its own `TestCase`, so
+        # collapsing `unittest.TestCase` onto it made `SimpleTestCase` look like
+        # its own ancestor -- a false cycle that swallowed 35k call sites.
+        is_external = base in outside or ref.dst_name.split(".", 1)[0] in outside
+        entry = (base, is_external)
+        if entry not in bases_of[owner]:
+            bases_of[owner].append(entry)
 
     src_lookup = _source_symbol_index(symbols)
     module_by_file: dict[int, str] = {}
@@ -295,7 +308,7 @@ def _rank_candidates(
     containers: dict[str, list[SymbolRow]],
     aliases: dict[int, dict[str, tuple[int | None, str | None]]],
     members_of: dict[str, dict[str, list[SymbolRow]]],
-    bases_of: dict[str, list[str]],
+    bases_of: dict[str, list[tuple[str, bool]]],
     external_names: dict[int, set[str]],
     prefer_kinds: frozenset[str] | None,
     symbol_module: str | None,
@@ -323,14 +336,6 @@ def _rank_candidates(
         owners.append(owner)
         if _names_one_container(owner, containers):
             pinned.append(owner)
-
-    global_matches = by_name.get(tail, [])
-    if prefer_kinds:
-        preferred = [s for s in global_matches if s.kind in prefer_kinds]
-        if preferred:
-            global_matches = preferred
-    if not global_matches:
-        return [], "unresolved"
 
     # 1. the receiver names a container outright: Foo.bar() / self.bar().
     #
@@ -377,23 +382,45 @@ def _rank_candidates(
         if inherited:
             return [_pick(inherited)], "inherited"
 
-    # An owner we could *pin*, whose bases are all present in the repo, and which
-    # still does not have this member: the answer is genuinely not here. Falling
-    # through to a same-file name match would be inventing one.
+    # We searched a pinned owner's whole ancestry and the member is not on it.
+    # What that means depends on where the ancestry ends.
     #
-    # Only pinned owners may refuse. A receiver that merely matched some
-    # container's bare name might be a different type entirely -- gin has a
+    # Only pinned owners get a verdict at all. A receiver that merely matched
+    # some container's bare name might be a different type entirely -- gin has a
     # `render.JSON` struct and a `binding.JSON` variable -- and a wrong owner
     # that *suppresses* answers is worse than a wrong owner that offers one,
     # because there is nothing left for a later rule to correct.
-    if pinned and all(_hierarchy_is_closed(o, containers, bases_of) for o in pinned):
-        return [], "unresolved"
+    if pinned:
+        verdicts = {_hierarchy_verdict(o, containers, bases_of) for o in pinned}
+        # A hierarchy that runs out into third-party code explains the miss:
+        # `self.assertEqual` in a Django test is `unittest.TestCase`'s, reached
+        # through several in-repo base classes. Saying "external" there is the
+        # same honesty as saying it for `json.loads`, and on django it accounts
+        # for 35k of the 42k call sites that used to read as a shrug.
+        if verdicts == {"external"}:
+            return [], "external"
+        # Every ancestor is in this repo and none of them has it: the answer is
+        # genuinely not here, and a same-file name match would be inventing one.
+        if verdicts == {"closed"}:
+            return [], "unresolved"
 
     # Rules 0-2 are the only ones that can identify a receiver's owner, and they
     # all return as soon as they do. So any qualified call still being resolved
     # below this line has an owner we failed to name -- see _spans_owners for
     # why that forbids the locality rules from breaking a multi-owner tie.
     owner_unknown = receiver is not None
+
+    # Only the locality rules need the repo-wide name index, which is why it is
+    # built here rather than at the top: `self.assertEqual` matches no symbol in
+    # django at all, and bailing out on that before rules 0-2 had run would have
+    # thrown away the hierarchy verdict that explains it.
+    global_matches = by_name.get(tail, [])
+    if prefer_kinds:
+        preferred = [s for s in global_matches if s.kind in prefer_kinds]
+        if preferred:
+            global_matches = preferred
+    if not global_matches:
+        return [], "unresolved"
 
     # 3. same file
     local = [s for s in by_file.get(ref.file_id, {}).get(tail, []) if s in global_matches]
@@ -463,7 +490,7 @@ def _inherited_member(
     owner: str,
     tail: str,
     by_container: dict[str, dict[str, list[SymbolRow]]],
-    bases_of: dict[str, list[str]],
+    bases_of: dict[str, list[tuple[str, bool]]],
     limit: int = 32,
 ) -> list[SymbolRow]:
     """Find `tail` on `owner`'s ancestors, breadth-first over declared bases.
@@ -475,9 +502,9 @@ def _inherited_member(
     seen = {owner}
     queue = list(bases_of.get(owner, ()))
     while queue and len(seen) < limit:
-        base = queue.pop(0)
-        if base in seen:
-            continue
+        base, is_external = queue.pop(0)
+        if base in seen or is_external:
+            continue  # a third-party base has no members we could return
         seen.add(base)
         members = by_container.get(base, {}).get(tail, [])
         if members:
@@ -486,29 +513,47 @@ def _inherited_member(
     return []
 
 
-def _hierarchy_is_closed(
+def _hierarchy_verdict(
     owner: str,
     containers: dict[str, list[SymbolRow]],
-    bases_of: dict[str, list[str]],
+    bases_of: dict[str, list[tuple[str, bool]]],
     limit: int = 32,
-) -> bool:
-    """True when every ancestor of `owner` is a container defined in this repo.
+) -> str:
+    """What it means that `owner`'s ancestry does not define the member.
 
-    Only then does "the member is not in this hierarchy" mean "the member is not
-    ours". A class inheriting from `BaseModel` or `http.Handler` has ancestors we
-    cannot see, so absence there proves nothing and the cascade must go on.
+    ============  ==========================================================
+    ``closed``    every ancestor is a container in this repo -- absence is
+                  proof the member is not ours
+    ``external``  the ancestry runs out into a third-party base, which is
+                  where the member must live
+    ``open``      an ancestor we cannot account for either way -- absence
+                  proves nothing, so the cascade must go on
+    ============  ==========================================================
+
+    A class inheriting from `BaseModel` or `http.Handler` is the ``external``
+    case; one inheriting from a name we simply never extracted is ``open``, and
+    the difference matters because only the first two license a verdict.
     """
     seen = {owner}
     queue = list(bases_of.get(owner, ()))
+    reaches_outside = False
     while queue and len(seen) < limit:
-        base = queue.pop(0)
+        base, is_external = queue.pop(0)
         if base in seen:
             continue
+        if is_external:
+            reaches_outside = True
+            continue
         seen.add(base)
-        if base not in containers:
-            return False
-        queue.extend(bases_of.get(base, ()))
-    return owner in containers
+        if base in containers:
+            queue.extend(bases_of.get(base, ()))
+        else:
+            return "open"
+    if queue:
+        return "open"  # hit the depth limit; we did not actually finish
+    if reaches_outside:
+        return "external"
+    return "closed" if owner in containers else "open"
 
 
 def _owner_of(symbol: SymbolRow) -> str | None:

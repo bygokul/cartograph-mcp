@@ -241,12 +241,20 @@ class PythonAdapter(LanguageAdapter):
     ) -> str | None:
         module = spec.module
         if module.startswith("."):
-            base = self.module_key(importer).split(".")
-            # `from . import x` sits in the package; each extra dot walks up one.
+            parts = self.module_key(importer).split(".")
+            # One dot means "my package". For `pkg/__init__.py` the module key
+            # already *is* the package; for `pkg/mod.py` it is the module, so the
+            # filename has to come off first. Getting this wrong made flask's own
+            # `from .sansio.app import App` resolve to `flask.app.sansio.app`,
+            # miss, and be reported as a third-party import.
+            if Path(importer).name not in self.package_files:
+                parts = parts[:-1]
             up = len(module) - len(module.lstrip("."))
-            base = base[: len(base) - up + 1] if up <= len(base) else []
+            # Each dot beyond the first walks one package further up.
+            climb = up - 1
+            parts = parts[: len(parts) - climb] if climb <= len(parts) else []
             tail = module.lstrip(".")
-            module = ".".join([*base, tail]) if tail else ".".join(base)
+            module = ".".join([*parts, tail]) if tail else ".".join(parts)
 
         # `from pkg import submodule` must beat `pkg` itself: the more specific
         # target is the one the importing file actually depends on, and pointing

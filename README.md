@@ -172,7 +172,19 @@ So the guard leaves the provably-correct half alone and withdraws from a populat
 
 So once a rule identifies the receiver's owner and finds no member on it directly, Cartograph walks that owner's declared bases breadth-first. That approximates Python's C3 linearisation and matches it exactly for single inheritance; a diamond can pick a different branch than the interpreter would, which is why `inherited` sits *below* a direct hit rather than beside one. A visited set makes a cyclic hierarchy — `class A(B)` / `class B(A)`, which a half-saved file really does produce — terminate instead of loop.
 
-The more interesting half is what this licenses the resolver to *refuse*. If the owner is pinned, its entire ancestry is present in the repo, and none of it defines the member, then the answer is genuinely not here — and matching an unrelated module-level function of the same name would be inventing one. That refusal is deliberately restricted to a **pinned** owner, meaning exactly one container in the repo answers to that name. gin has both a `render.JSON` struct and a `binding.JSON` variable; treating the struct as the owner of `JSON.Bind` and then *suppressing* the answer is worse than offering a weak one, because nothing downstream can correct it. ([test](tests/test_resolver.py))
+The more interesting half is what this licenses the resolver to *conclude*. Once a pinned owner's whole ancestry has been searched, where that ancestry **ends** is the answer:
+
+| Ancestry ends... | Verdict |
+|---|---|
+| entirely inside the repo | `unresolved` — the member is genuinely not ours |
+| at a third-party base | `external` — the member is `unittest`'s, or Pydantic's |
+| at a name we cannot account for | keep going — absence proves nothing |
+
+The `external` case is why django gains 4.9 points from this alone: `self.assertEqual` in a Django test reaches `unittest.TestCase` through several in-repo base classes, and 15,360 call sites move from "no idea" to a correct, specific answer.
+
+That verdict is delicate enough to have needed one prerequisite fix: `from .sansio.app import App` inside `flask/app.py` was being resolved against the *module* rather than its package, so flask's own internals were reported as third-party imports — which made the ancestry walk stop in the wrong place. Relative imports now resolve against the importer's package, except in a `__init__.py`, which *is* its package. ([test](tests/test_resolver.py))
+
+If the owner is pinned, its entire ancestry is present in the repo, and none of it defines the member, then the answer is genuinely not here — and matching an unrelated module-level function of the same name would be inventing one. That refusal is deliberately restricted to a **pinned** owner, meaning exactly one container in the repo answers to that name. gin has both a `render.JSON` struct and a `binding.JSON` variable; treating the struct as the owner of `JSON.Bind` and then *suppressing* the answer is worse than offering a weak one, because nothing downstream can correct it. ([test](tests/test_resolver.py))
 
 Worth **+6.9 points** on django and **+5.8** on flask.
 
@@ -214,9 +226,9 @@ Real repositories, M-series laptop, single process. Cold = full index from scrat
 
 | Repo | Files | KLOC | Symbols | Edges | Cold | Warm | DB | Internal resolution |
 |---|--:|--:|--:|--:|--:|--:|--:|--:|
-| [django](https://github.com/django/django) | 2,977 | 534 | 45,508 | 243,098 | 12.8s | 0.98s | 80 MB | 37.8% |
-| [gin](https://github.com/gin-gonic/gin) (Go) | 98 | 24 | 1,610 | 10,006 | 0.40s | 0.04s | 2.7 MB | 74.0% |
-| [flask](https://github.com/pallets/flask) | 83 | 18 | 1,624 | 4,184 | 0.24s | 0.03s | 1.7 MB | 37.2% |
+| [django](https://github.com/django/django) | 2,977 | 534 | 45,508 | 241,278 | 12.5s | 1.82s | 79 MB | 42.7% |
+| [gin](https://github.com/gin-gonic/gin) (Go) | 98 | 24 | 1,610 | 10,006 | 0.45s | 0.04s | 2.7 MB | 74.0% |
+| [flask](https://github.com/pallets/flask) | 83 | 18 | 1,624 | 4,175 | 0.25s | 0.04s | 1.7 MB | 37.3% |
 
 Query latency (median of 5, warm):
 
@@ -232,18 +244,20 @@ Reproduce with `scripts/bench.py`.
 
 Every column uses the per-call-site metric described above, so they are comparable to each other but *not* to the inflated figures earlier versions of this README quoted.
 
-| Repo | v0.1 | + inference | + inheritance |
-|---|--:|--:|--:|
-| **cartograph** (self) | 48.1% | 63.6% | **63.7%** |
-| django | 29.7% | 30.9% | **37.8%** |
-| flask | 28.3% | 31.4% | **37.2%** |
-| gin (Go) | 82.2% | 74.7% | **74.0%** |
+| Repo | v0.1 | + inference | + inheritance | + external ancestry |
+|---|--:|--:|--:|--:|
+| **cartograph** (self) | 48.1% | 63.6% | 63.7% | **63.7%** |
+| django | 29.7% | 30.9% | 37.8% | **42.7%** |
+| flask | 28.3% | 31.4% | 37.2% | **37.3%** |
+| gin (Go) | 82.2% | 74.7% | 74.0% | **74.0%** |
 
 The spread is the finding, not a disappointment.
 
 **Inference pays in proportion to how much a codebase writes its types down.** Cartograph annotates everything and gains 15 points from it. Flask and Django annotate almost nothing, so `app.config.get(...)` stays unknowable and inference alone barely moves them — a limit of the source, not of the parser.
 
 **Inheritance pays in proportion to how much a codebase uses classes**, which is the mirror image: it is worth ~6–7 points on Django and Flask and almost nothing on the fully-annotated, composition-heavy cartograph. The two features cover each other's blind spot, which is why both are here.
+
+**Knowing where a hierarchy *ends* is worth as much as knowing what is in it.** Django's `self.assertEqual` reaches `unittest.TestCase` through several in-repo base classes; once the walk can see that the ancestry runs out into third-party code, 15,360 call sites stop reading as "no idea" and start reading as "that one is unittest's" — worth another 4.9 points, entirely by reclassification rather than by guessing harder.
 
 **Go goes down, on purpose.** It gains 955 `inferred-type` edges and still loses ground, because the ambiguity guard withdrew 563 same-package name matches that had been counted as confident. Measured against the inference-labelled set, one in three of those pointed at the wrong receiver. Trading 563 confident-and-often-wrong edges for 955 exact ones and an honest `ambiguous` is the trade this tool exists to make.
 
@@ -298,7 +312,7 @@ Subclass `LanguageAdapter` (~40 lines) and drop in a `.scm` file. `GoAdapter` is
 ```bash
 git clone https://github.com/GokulRaj2210/cartograph-mcp && cd cartograph-mcp
 uv sync
-uv run pytest -q          # 249 tests
+uv run pytest -q          # 254 tests
 uv run ruff check .
 uv run mypy               # strict
 ```

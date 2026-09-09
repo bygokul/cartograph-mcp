@@ -723,3 +723,99 @@ def test_only_a_pinned_owner_may_refuse(tmp_path: Path) -> None:
 def test_inherited_sits_between_a_direct_hit_and_locality() -> None:
     assert CONFIDENCE["inherited"] < CONFIDENCE["receiver-type"]
     assert CONFIDENCE["inherited"] > CONFIDENCE["same-file"]
+
+
+def test_python_relative_import_from_a_module_resolves(tmp_path: Path) -> None:
+    """`from .other import work` inside `pkg/mod.py` means `pkg.other`.
+
+    It used to be resolved against the *module* rather than its package, giving
+    `pkg.mod.other`, missing, and reporting flask's own internals as third-party
+    imports. That in turn broke every rule downstream that asks "is this ours?".
+    """
+    db = build(
+        tmp_path,
+        {
+            "src/pkg/__init__.py": "",
+            "src/pkg/other.py": "def work():\n    pass\n",
+            "src/pkg/mod.py": "from .other import work\n\ndef go():\n    work()\n",
+        },
+    )
+    edge = find(edges_of(db), "go", "work")
+    assert edge["reason"] == "import"
+    assert edge["dst"] == "pkg.other:work"
+
+
+def test_python_dotdot_import_walks_one_package_up(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "src/pkg/__init__.py": "",
+            "src/pkg/util.py": "def work():\n    pass\n",
+            "src/pkg/sub/__init__.py": "",
+            "src/pkg/sub/mod.py": "from ..util import work\n\ndef go():\n    work()\n",
+        },
+    )
+    assert find(edges_of(db), "go", "work")["dst"] == "pkg.util:work"
+
+
+def test_a_package_init_treats_one_dot_as_itself(tmp_path: Path) -> None:
+    """`pkg/__init__.py` *is* the package, so `.mod` is `pkg.mod`, not `mod`."""
+    db = build(
+        tmp_path,
+        {
+            "src/pkg/__init__.py": "from .mod import work\n\ndef go():\n    work()\n",
+            "src/pkg/mod.py": "def work():\n    pass\n",
+        },
+    )
+    assert find(edges_of(db), "go", "work")["dst"] == "pkg.mod:work"
+
+
+def test_a_hierarchy_ending_outside_the_repo_is_external(tmp_path: Path) -> None:
+    """ "That method is unittest's" beats "no idea", and it is provable.
+
+    Django's `self.assertEqual` reaches `unittest.TestCase` through several
+    in-repo base classes. Walking that chain accounts for 15k call sites that
+    used to read as a shrug.
+    """
+    db = build(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/base.py": "import unittest\n\nclass SimpleCase(unittest.TestCase):\n    pass\n",
+            "pkg/mid.py": "from pkg.base import SimpleCase\n\nclass Case(SimpleCase):\n    pass\n",
+            "pkg/test_thing.py": (
+                "from pkg.mid import Case\n\n"
+                "class ThingTests(Case):\n"
+                "    def test_it(self):\n"
+                "        self.assertEqual(1, 1)\n"
+            ),
+        },
+    )
+    edge = find(edges_of(db), "ThingTests.test_it", "self.assertEqual")
+    assert edge["reason"] == "external"
+    assert edge["dst"] is None
+
+
+def test_an_external_base_does_not_swallow_an_in_repo_method(tmp_path: Path) -> None:
+    """Reaching outside must not stop us finding what *is* ours on the way."""
+    db = build(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/base.py": (
+                "import unittest\n\n"
+                "class SimpleCase(unittest.TestCase):\n"
+                "    def helper(self):\n"
+                "        pass\n"
+            ),
+            "pkg/test_thing.py": (
+                "from pkg.base import SimpleCase\n\n"
+                "class ThingTests(SimpleCase):\n"
+                "    def test_it(self):\n"
+                "        self.helper()\n"
+            ),
+        },
+    )
+    edge = find(edges_of(db), "ThingTests.test_it", "self.helper")
+    assert edge["reason"] == "inherited"
+    assert edge["dst"] == "pkg.base:SimpleCase.helper"

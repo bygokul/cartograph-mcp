@@ -314,3 +314,32 @@ def test_suggestion_evidence_uses_one_reachable_call_site(tmp_path: Path) -> Non
         assert site.caller == "test_api:test_b"
         assert (site.line, site.reason) == (3, "inferred-type")
         assert (site.confidence, site.depth) == (0.97, 1)
+
+
+def test_traversal_keeps_evidence_from_one_route(tmp_path: Path) -> None:
+    (tmp_path / "base.py").write_text("class Repo:\n    def fetch(self): return 1\n")
+    (tmp_path / "api.py").write_text(
+        "from base import Repo\ndef route(obj: Repo): return obj.fetch()\n"
+    )
+    (tmp_path / "test_api.py").write_text(
+        "from api import route\ndef test_both(obj):\n    route(obj)\n    obj.fetch()\n"
+    )
+    indexed = index_repo(tmp_path, db_path=tmp_path / "index.db")
+    with Cartograph.load(indexed.db_path) as graph:
+        target = "base:Repo.fetch"
+        caller = "test_api:test_both"
+        radius = graph.blast_radius(target)
+        site = radius.test_evidence["test_api.py"]
+        assert not isinstance(site, int)
+        direct = next(n for n in radius.symbols if n.symbol.qualname == caller)
+        _, callees = graph.calls(caller, min_confidence=BROAD)
+        callee = next(n for n in callees if n.symbol.qualname == target)
+        expected = (1, 4, "name-only", 0.45)
+        assert (site.depth, site.line, site.reason, site.confidence) == expected
+        for hit in (direct, callee):
+            assert (hit.depth, hit.via_line, hit.reason, hit.confidence) == expected
+
+        # Filtering out the weak direct call leaves the stronger two-hop route.
+        _, callers = graph.who_calls(target, min_confidence=PRECISE)
+        via = next(n for n in callers if n.symbol.qualname == caller)
+        assert (via.depth, via.via_line, via.reason, via.confidence) == (2, 3, "import", 0.9)

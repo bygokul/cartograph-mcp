@@ -584,16 +584,19 @@ class GraphStore:
     ) -> list[Neighbour]:
         depth = max(1, min(depth, 8))
         sql = f"""
-            {self._call_reach(direction)}
-            SELECT {_SYMBOL_COLUMNS}, MIN(r.depth) AS depth,
-                   MAX(r.confidence) AS confidence, MIN(r.line) AS line,
-                   MIN(r.reason) AS reason
-            FROM reach r
+            {self._call_reach(direction)}, ranked AS (
+                SELECT r.*, ROW_NUMBER() OVER (
+                    PARTITION BY r.id ORDER BY r.depth, r.confidence DESC, r.line, r.reason
+                ) AS choice
+                FROM reach r
+                WHERE r.id != :root
+            )
+            SELECT {_SYMBOL_COLUMNS}, r.depth, r.confidence, r.line, r.reason
+            FROM ranked r
             JOIN symbols s ON s.id = r.id
             JOIN files f ON f.id = s.file_id
-            WHERE r.id != :root
-            GROUP BY s.id
-            ORDER BY depth, s.rank DESC, s.qualname
+            WHERE r.choice = 1
+            ORDER BY r.depth, s.rank DESC, s.qualname, s.id
             LIMIT :limit
         """
         rows = self.conn.execute(

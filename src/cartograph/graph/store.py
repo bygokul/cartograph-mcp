@@ -321,54 +321,24 @@ class GraphStore:
             )
         )
 
+    # Keep each projection in the field order of its row type.
     def resolved_imports(self) -> list[ImportRow]:
-        return [
-            ImportRow(
-                file_id=row["file_id"],
-                module=row["module"],
-                symbol=row["symbol"],
-                alias=row["alias"],
-                dst_file_id=row["dst_file_id"],
-            )
-            for row in self.conn.execute(
-                "SELECT file_id, module, symbol, alias, dst_file_id FROM imports"
-            )
-        ]
+        rows = self.conn.execute("SELECT file_id, module, symbol, alias, dst_file_id FROM imports")
+        return [ImportRow(*row) for row in rows]
 
     def all_refs(self) -> list[RawRef]:
-        return [
-            RawRef(
-                id=row["id"],
-                file_id=row["file_id"],
-                src_local=row["src_local"],
-                dst_name=row["dst_name"],
-                kind=row["kind"],
-                line=row["line"],
-                receiver_type=row["receiver_type"],
-            )
-            for row in self.conn.execute(
-                "SELECT id, file_id, src_local, dst_name, kind, line, receiver_type FROM refs"
-            )
-        ]
+        rows = self.conn.execute(
+            "SELECT id, file_id, src_local, dst_name, kind, line, receiver_type FROM refs"
+        )
+        return [RawRef(*row) for row in rows]
 
     def all_symbol_rows(self) -> list[SymbolRow]:
-        return [
-            SymbolRow(
-                id=row["id"],
-                name=row["name"],
-                qualname=row["qualname"],
-                kind=row["kind"],
-                file_id=row["file_id"],
-                module=row["module"],
-                parent_name=row["parent_name"],
-            )
-            for row in self.conn.execute(
-                "SELECT s.id, s.name, s.qualname, s.kind, s.file_id, f.module, "
-                "p.name AS parent_name "
-                "FROM symbols s JOIN files f ON f.id = s.file_id "
-                "LEFT JOIN symbols p ON p.id = s.parent_id"
-            )
-        ]
+        rows = self.conn.execute(
+            "SELECT s.id, s.name, s.qualname, s.kind, s.file_id, f.module, p.name AS parent_name "
+            "FROM symbols s JOIN files f ON f.id = s.file_id "
+            "LEFT JOIN symbols p ON p.id = s.parent_id"
+        )
+        return [SymbolRow(*row) for row in rows]
 
     def replace_edges(
         self, edges: Iterable[tuple[int, int | None, str, str, int, float, str]]

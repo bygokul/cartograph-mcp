@@ -143,25 +143,16 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
     by_name: dict[str, list[SymbolRow]] = defaultdict(list)
     by_file: dict[int, dict[str, list[SymbolRow]]] = defaultdict(lambda: defaultdict(list))
     by_module: dict[str, dict[str, list[SymbolRow]]] = defaultdict(lambda: defaultdict(list))
-    by_qualname: dict[str, SymbolRow] = {}
-    # container name -> its member symbols, for `Foo.bar()` receiver matching
+    # Explicit and inferred receivers both use the class name as written.
     by_container: dict[str, dict[str, list[SymbolRow]]] = defaultdict(lambda: defaultdict(list))
     containers: dict[str, list[SymbolRow]] = defaultdict(list)
-
-    # Container name -> its members, used by the inferred-type rule. Keyed on
-    # the bare name because an inferred annotation is written as the source
-    # spells it (`GraphStore`), not as a qualname.
-    members_of: dict[str, dict[str, list[SymbolRow]]] = defaultdict(lambda: defaultdict(list))
 
     module_by_file: dict[int, str] = {}
     for sym in symbols:
         module_by_file.setdefault(sym.file_id, sym.module)
         by_name[sym.name].append(sym)
-        if sym.parent_name:
-            members_of[sym.parent_name][sym.name].append(sym)
         by_file[sym.file_id][sym.name].append(sym)
         by_module[sym.module][sym.name].append(sym)
-        by_qualname[sym.qualname] = sym
         if sym.parent_name:
             by_container[sym.parent_name][sym.name].append(sym)
         if sym.kind in _CONTAINER_KINDS:
@@ -196,9 +187,8 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
                 external_names[imp.file_id].add(imp.module.split(".", 1)[0].split("/", 1)[0])
 
     # Container name -> the names it inherits from, straight out of the
-    # `inherits` references the extractor already stages. Keyed on the bare name
-    # for the same reason members_of is: a base is written as the source spells
-    # it, not as a qualname.
+    # `inherits` references the extractor already stages. As with by_container,
+    # a base is written as the source spells it, not as a qualname.
     #
     # Built after the import indexes because a base that came from outside the
     # repo is worth recording separately: it is the difference between "this
@@ -267,11 +257,9 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
                 by_name=by_name,
                 by_file=by_file,
                 by_module=by_module,
-                by_qualname=by_qualname,
                 by_container=by_container,
                 containers=containers,
                 aliases=aliases,
-                members_of=members_of,
                 bases_of=bases_of,
                 external_names=external_names,
                 prefer_kinds=prefer,
@@ -337,11 +325,9 @@ def _rank_candidates(
     by_name: dict[str, list[SymbolRow]],
     by_file: dict[int, dict[str, list[SymbolRow]]],
     by_module: dict[str, dict[str, list[SymbolRow]]],
-    by_qualname: dict[str, SymbolRow],
     by_container: dict[str, dict[str, list[SymbolRow]]],
     containers: dict[str, list[SymbolRow]],
     aliases: dict[int, dict[str, tuple[int | None, str | None]]],
-    members_of: dict[str, dict[str, list[SymbolRow]]],
     bases_of: dict[str, list[tuple[str, bool]]],
     external_names: dict[int, set[str]],
     prefer_kinds: frozenset[str] | None,
@@ -362,7 +348,7 @@ def _rank_candidates(
     if ref.receiver_type:
         receiver_root = ref.receiver_type.split(".", 1)[0]
         owner = ref.receiver_type.rsplit(".", 1)[-1]
-        members = members_of.get(owner, {}).get(tail, [])
+        members = by_container.get(owner, {}).get(tail, [])
         if members:
             return [_pick(members)], "inferred-type"
         if receiver_root in external_names.get(ref.file_id, frozenset()):

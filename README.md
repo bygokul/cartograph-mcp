@@ -25,7 +25,7 @@ $ cartograph blast src/cartograph/graph/store.py
 
 ## Blast radius — file `src/cartograph/graph/store.py`
 
-17 dependent file(s), 21 affected symbol(s), 7 test file(s).
+17 dependent file(s), 23 affected symbol(s), 7 test file(s).
 
 **Tests to run first**
 - `tests/test_cli.py` · direct import
@@ -77,8 +77,15 @@ uv run --frozen --no-dev cartograph blast src/cartograph/graph/store.py
 Look for **Tests to run first** in the report. The index stays in `.cartograph/`.
 Use the results to prioritize tests and keep the full CI run.
 
-If you indexed with the old parser pack or before the comment attribution fix, run
-`uv run --frozen --no-dev cartograph index . --force` once to refresh unchanged files.
+After upgrading, run `uv run --frozen --no-dev cartograph index . --force` once
+to refresh unchanged files. Then try `uv run --frozen --no-dev cartograph blast GraphStore.open --depth 1`.
+The report shows which tests call the method directly. For common Python names like
+`open`, Cartograph looks for an uppercase class name defined in the same file or
+imported directly from its defining module. Instance calls like `store.open()`
+stay filtered. A wildcard import disables this check for the file. The check
+can miss inherited methods, re-exports, imports like `from . import Store` and
+names used as local variables elsewhere in the file. Reassigning a class in
+its defining module can lead to a false match.
 
 ### Wire it into an agent
 

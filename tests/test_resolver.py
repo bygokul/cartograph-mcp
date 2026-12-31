@@ -84,6 +84,136 @@ def test_import_rule_beats_bare_name(tmp_path: Path) -> None:
     assert edge["dst"] == "pkg.target:work"
 
 
+def test_class_calls_with_builtin_names_require_a_known_owner(tmp_path: Path) -> None:
+    store = "class Store:\n    @classmethod\n    def open(cls, path): pass\n"
+    db = build(
+        tmp_path,
+        {
+            "store.py": store,
+            "decoy.py": store,
+            "caller.py": (
+                "from store import Store as Reader\n"
+                "from pathlib import Path\n"
+                "class Local:\n"
+                "    @staticmethod\n"
+                "    def open(path): pass\n"
+                "def go(p):\n"
+                "    Reader . open(p)\n"
+                "    Local.open(p)\n"
+                "    open(p)\n"
+                "    p.open()\n"
+                "    Path.open(p)\n"
+                "    Missing.open(p)\n"
+                "    pkg.Local.open(p)\n"
+                "    Nested.open(p)\n"
+                "class Outer:\n"
+                "    class Nested:\n"
+                "        def open(self): pass\n"
+            ),
+        },
+    )
+    rows = edges_of(db)
+    assert sorted((r["dst_name"], r["dst"]) for r in rows) == [
+        ("Local.open", "caller:Local.open"),
+        ("Reader.open", "store:Store.open"),
+    ]
+    for row in rows:
+        assert row["reason"] == "receiver-type"
+        assert row["confidence"] == CONFIDENCE["receiver-type"]
+
+    repo = tmp_path / "repo"
+    warm = index_repo(repo, db_path=db).stats
+    assert warm.files_indexed == 0
+    assert warm.edges == warm.call_sites == warm.resolved_sites == 2
+    (repo / "store.py").write_text(store.replace("open", "load"), encoding="utf-8")
+    assert index_repo(repo, db_path=db).stats.call_sites == 1
+    assert [r["dst"] for r in edges_of(db)] == ["caller:Local.open"]
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        "def go(Store): Store.open()",
+        "def go(Store: object): Store.open()",
+        "def go(Store=None): Store.open()",
+        "def go(Store: object = None): Store.open()",
+        "def go(p):\n    try: pass\n    except ValueError as Store: Store.open()",
+        "def go(p):\n    with p as (Store, _): Store.open()",
+        "def go(p):\n    with p as [_, [Store]]: Store.open()",
+        "def go(p):\n    match p:\n        case X() as Store: Store.open()",
+        "def go(p):\n    match p:\n        case X(k=Store): Store.open()",
+        "def go(p):\n    match p:\n        case [*Store]: Store.open()",
+        "def go(p):\n    match p:\n        case {**Store}: Store.open()",
+        "from b import *\ndef go(): Store.open()",
+        "def go(*Store): Store.open()",
+        "def go(**Store): Store.open()",
+        "def go(xs):\n    for _, Store in xs: Store.open()",
+        "def go(xs): (Store, _) = xs; Store.open()",
+        "def go(xs): [Store, _] = xs; Store.open()",
+        "def go(): return lambda Store: Store.open()",
+        "def go(p):\n    if (Store := p): Store.open()",
+        "def go(p):\n    match p:\n        case Store: Store.open()",
+        "def go(xs): [Store.open() for Store in xs]",
+        "def go(xs):\n    for Store in xs: Store.open()",
+        "def go(p):\n    with p as Store: Store.open()",
+        "def go(p): Store = p; Store.open()",
+        "def go(p): Store += p; Store.open()",
+        "def go(p): Store.open(p)\nclass Store: pass",
+        "def go(p): Store.open(p)\nfrom b import Store",
+        "def go(p): Store(p).open()",
+        "Store.open()",
+    ],
+)
+def test_unproven_or_unowned_builtin_calls_are_ignored(tmp_path: Path, caller: str) -> None:
+    store = "class Store:\n    def open(self): pass\n"
+    db = build(
+        tmp_path,
+        {"a.py": store, "b.py": store, "user.py": f"from a import Store\n{caller}\n"},
+    )
+    assert not any(row["dst_name"].endswith(".open") for row in edges_of(db))
+    assert (
+        index_repo(tmp_path / "repo", db_path=db, force=True).resolution.module_level_dropped == 0
+    )
+
+
+@pytest.mark.parametrize("package", ["pkg", "Store"])
+def test_submodule_is_not_its_same_named_class(tmp_path: Path, package: str) -> None:
+    db = build(
+        tmp_path,
+        {
+            f"{package}/__init__.py": "",
+            f"{package}/Store.py": (
+                "def open(): pass\nclass Store:\n    @staticmethod\n    def open(): pass\n"
+            ),
+            "caller.py": f"from {package} import Store\ndef run(): Store.open()\n",
+            "direct.py": (
+                f"from {package}.Store import Store\ndef run(): Store.flag = 1; Store.open()\n"
+            ),
+            "other/__init__.py": "",
+            "other/user.py": "from .Store import Store\ndef run(): Store.open()\n",
+            "other/Store/__init__.py": "",
+            "other/Store/Store.py": "class Store:\n    def open(self): pass\n",
+            "other/caller.py": "from .local import Store\ndef run(p): Store.open(p)\n",
+            "other/local.py": "class Store:\n    def open(self): pass\n",
+        },
+    )
+    assert sorted((r["src"], r["dst"]) for r in edges_of(db)) == [
+        ("direct:run", f"{package}.Store:Store.open"),
+        ("other.caller:run", "other.local:Store.open"),
+    ]
+
+
+def test_imported_class_with_a_competing_binding_is_ignored(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "store.py": "class Store:\n    def open(self): pass\nfrom elsewhere import Store\n",
+            "caller.py": "from store import Store\ndef go(p): Store.open(p)\n",
+        },
+    )
+    assert edges_of(db) == []
+
+
 def test_receiver_type_rule(tmp_path: Path) -> None:
     """`Klass.method()` where Klass is a known container resolves to the method."""
     db = build(

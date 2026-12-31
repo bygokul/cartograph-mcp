@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 
 from cartograph.graph.store import GraphStore, RawRef, SymbolRow
 from cartograph.indexer.bindings import SELF_NAMES
+from cartograph.indexer.extract import NOISE_CALLEES
 from cartograph.models import PRECISION_FLOOR
 
 #: (src_id, dst_id, dst_name, kind, line, confidence, reason)
@@ -152,7 +153,9 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
     # spells it (`GraphStore`), not as a qualname.
     members_of: dict[str, dict[str, list[SymbolRow]]] = defaultdict(lambda: defaultdict(list))
 
+    module_by_file: dict[int, str] = {}
     for sym in symbols:
+        module_by_file.setdefault(sym.file_id, sym.module)
         by_name[sym.name].append(sym)
         if sym.parent_name:
             members_of[sym.parent_name][sym.name].append(sym)
@@ -168,10 +171,25 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
     aliases: dict[int, dict[str, tuple[int | None, str | None]]] = defaultdict(dict)
     # file_id -> {names known to come from outside the repo}
     external_names: dict[int, set[str]] = defaultdict(set)
+    conflicts: set[tuple[int, str]] = set()
     for imp in imports:
         key = imp.alias or imp.symbol
         if key:
-            aliases[imp.file_id][key] = (imp.dst_file_id, imp.symbol)
+            target = (imp.dst_file_id, imp.symbol)
+            if aliases[imp.file_id].get(key, target) != target or key in by_file[imp.file_id]:
+                conflicts.add((imp.file_id, key))
+            if imp.symbol and imp.dst_file_id is not None:
+                # `from pkg import Store` can point to pkg/Store.py. That
+                # imports the module, not a class it happens to define.
+                source = imp.module.lstrip(".")
+                actual = "." + module_by_file.get(imp.dst_file_id, "")
+                if (
+                    not source
+                    or not actual.endswith(f".{source}")
+                    or actual.endswith(f".{source}.{imp.symbol}")
+                ):
+                    conflicts.add((imp.file_id, key))
+            aliases[imp.file_id][key] = target
             if imp.dst_file_id is None:
                 external_names[imp.file_id].add(key)
                 # `import a.b.c` binds the root name too.
@@ -204,9 +222,6 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
             bases_of[owner].append(entry)
 
     src_lookup = _source_symbol_index(symbols)
-    module_by_file: dict[int, str] = {}
-    for sym in symbols:
-        module_by_file.setdefault(sym.file_id, sym.module)
 
     edges: list[EdgeTuple] = []
     by_reason: dict[str, int] = defaultdict(int)
@@ -226,23 +241,42 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
         receiver = ref.dst_name.rsplit(".", 1)[0] if "." in ref.dst_name else None
         prefer = _TYPE_LIKE_KINDS if ref.kind in ("inherits", "instantiates") else None
 
-        matches, reason = _rank_candidates(
-            ref=ref,
-            tail=tail,
-            receiver=receiver,
-            by_name=by_name,
-            by_file=by_file,
-            by_module=by_module,
-            by_qualname=by_qualname,
-            by_container=by_container,
-            containers=containers,
-            aliases=aliases,
-            members_of=members_of,
-            bases_of=bases_of,
-            external_names=external_names,
-            prefer_kinds=prefer,
-            symbol_module=module_by_file.get(ref.file_id),
-        )
+        if tail in NOISE_CALLEES:
+            # Never let a missing Store.open fall through to an unrelated open.
+            if not receiver or (ref.file_id, receiver) in conflicts:
+                continue
+            file_id, class_name = aliases[ref.file_id].get(receiver, (ref.file_id, receiver))
+            if file_id is None or not class_name or (file_id, class_name) in conflicts:
+                continue
+            definitions = by_file[file_id].get(class_name, [])
+            if len(definitions) != 1 or definitions[0].kind != "class":
+                continue
+            matches = [
+                s
+                for s in by_file[file_id].get(tail, [])
+                if s.kind == "method" and s.qualname == f"{s.module}:{class_name}.{tail}"
+            ]
+            if len(matches) != 1:
+                continue
+            reason = "receiver-type"
+        else:
+            matches, reason = _rank_candidates(
+                ref=ref,
+                tail=tail,
+                receiver=receiver,
+                by_name=by_name,
+                by_file=by_file,
+                by_module=by_module,
+                by_qualname=by_qualname,
+                by_container=by_container,
+                containers=containers,
+                aliases=aliases,
+                members_of=members_of,
+                bases_of=bases_of,
+                external_names=external_names,
+                prefer_kinds=prefer,
+                symbol_module=module_by_file.get(ref.file_id),
+            )
 
         if not matches:
             root_name = ref.dst_name.split(".", 1)[0]

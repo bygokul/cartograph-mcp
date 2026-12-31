@@ -34,6 +34,24 @@
 (import_statement) @import
 (import_from_statement) @import
 
+; A class-like name can be a parameter or a variable instead. Keep these
+; names out of the exception for common method names such as Store.open.
+(parameters (identifier) @shadow)
+(lambda_parameters (identifier) @shadow)
+(list_splat_pattern (identifier) @shadow)
+(dictionary_splat_pattern (identifier) @shadow)
+(typed_parameter (identifier) @shadow)
+(default_parameter name: (identifier) @shadow)
+(typed_default_parameter name: (identifier) @shadow)
+(assignment left: (_) @shadow)
+(augmented_assignment left: (_) @shadow)
+(named_expression name: (identifier) @shadow)
+(for_statement left: (_) @shadow)
+(for_in_clause left: (_) @shadow)
+(case_clause (case_pattern) @shadow)
+(as_pattern_target) @shadow
+(wildcard_import) @shadow
+
 ; --- type bindings ---------------------------------------------------------
 ;
 ; These feed local type inference (see indexer/bindings.py). The pair of

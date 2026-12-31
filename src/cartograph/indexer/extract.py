@@ -35,9 +35,9 @@ _KIND_SPECIFICITY: dict[str, int] = {
     "class": 5,
 }
 
-#: Callee names that can never be a repo symbol. Filtering them keeps the
-#: unresolved-edge count honest instead of drowning it in `len` and `console.log`.
-_NOISE_CALLEES = frozenset(
+#: Common builtins and library methods. Keep class calls like Store.open
+#: only when the resolver can verify the owner.
+NOISE_CALLEES = frozenset(
     {
         # python builtins
         "len",
@@ -138,7 +138,16 @@ def extract_file(
     )
 
     tree = adapter.parser().parse(source)
-    defs, refs, imports = _run_queries(adapter, tree.root_node)
+    defs, refs, imports, shadows = _run_queries(adapter, tree.root_node)
+    # Binding targets can unpack nested patterns. Treat any name inside a
+    # target as suspect throughout the file rather than guessing its scope.
+    shadowed: set[str] = set()
+    while shadows:
+        target = shadows.pop()
+        if target.type in {"identifier", "wildcard_import"}:
+            shadowed.add(_text(target, source))
+        elif target.type not in {"attribute", "subscript"}:
+            shadows.extend(target.named_children)
 
     # --- definitions ------------------------------------------------------
     # node id -> (kind, node); resolved to symbols with fully-qualified names.
@@ -196,12 +205,22 @@ def extract_file(
     seen: set[tuple[str | None, str, str, int]] = set()
     for kind, node in refs[:_MAX_REFS_PER_FILE]:
         dst_name = _text(node, source).strip()
-        if not dst_name or dst_name.rsplit(".", 1)[-1] in _NOISE_CALLEES:
+        if not dst_name:
             continue
-        owner_id = _enclosing_def(node, by_id)
-        src_local = None
-        if owner_id is not None and owner_id in symbols:
-            src_local = symbols[owner_id].local_qualname
+        src_local = scope_of(node)
+        raw_owner, _, tail = dst_name.rpartition(".")
+        if tail.strip() in NOISE_CALLEES:
+            name = raw_owner.strip()
+            if not (
+                adapter.name == "python"
+                and kind == "calls"
+                and src_local
+                and name.isidentifier()
+                and name[0].isupper()
+                and "*" not in shadowed
+                and name not in shadowed
+            ):
+                continue
         line = node.start_point[0] + 1
         key = (src_local, dst_name, kind, line)
         if key in seen:
@@ -242,10 +261,11 @@ def extract_file(
 
 def _run_queries(
     adapter: LanguageAdapter, root: Node
-) -> tuple[list[tuple[str, Node]], list[tuple[str, Node]], list[Node]]:
+) -> tuple[list[tuple[str, Node]], list[tuple[str, Node]], list[Node], list[Node]]:
     defs: list[tuple[str, Node]] = []
     refs: list[tuple[str, Node]] = []
     imports: list[Node] = []
+    shadows: list[Node] = []
 
     for query in adapter.queries():
         captures = QueryCursor(query).captures(root)
@@ -257,7 +277,9 @@ def _run_queries(
                 refs.extend((tail, node) for node in nodes)
             elif head == "import":
                 imports.extend(nodes)
-    return defs, refs, imports
+            elif head == "shadow":
+                shadows.extend(nodes)
+    return defs, refs, imports, shadows
 
 
 def _enclosing_def(node: Node, by_id: dict[int, tuple[str, Node]]) -> int | None:

@@ -99,6 +99,10 @@ class LanguageAdapter:
         and arrow functions without four bespoke implementations.
         """
         body = _body_node(node)
+        # Python can put comments between the header and the first statement.
+        if body is not None and body.type == "block":
+            while (prev := body.prev_sibling) is not None and prev.type == "comment":
+                body = prev
         end = body.start_byte if body is not None else node.end_byte
         raw = src[node.start_byte : end].decode("utf-8", "replace")
         sig = _WS.sub(" ", raw).strip().rstrip("{:=>").strip()
@@ -539,6 +543,17 @@ _DOC_WRAPPERS = frozenset(
 )
 
 
+def _trails_code(node: Node, following: Node) -> bool:
+    """Check the whole comment group in 'value; /* one */ /* two */'."""
+    if node.start_point[0] == following.start_point[0]:
+        return False  # same-line leading JSDoc
+    while (prev := node.prev_sibling) is not None and prev.end_point[0] == node.start_point[0]:
+        if prev.type != "comment":
+            return True
+        node = prev
+    return False
+
+
 def _leading_comment(node: Node, src: bytes, max_lines: int = 12) -> str | None:
     """Collect the contiguous comment block directly above ``node``.
 
@@ -549,8 +564,13 @@ def _leading_comment(node: Node, src: bytes, max_lines: int = 12) -> str | None:
     # Climb while the parent is a declaration wrapper and nothing of substance
     # precedes us inside it -- i.e. the wrapper's own leading comment is ours.
     while node.parent is not None and node.parent.type in _DOC_WRAPPERS:
-        if node.prev_sibling is not None and node.prev_sibling.type == "comment":
+        prev = node.prev_sibling
+        if prev is not None and prev.type == "comment" and not _trails_code(prev, node):
             break  # the comment is already our direct sibling
+        node = node.parent
+
+    # Python puts comments before the first statement just outside its block.
+    if node.prev_sibling is None and node.parent is not None and node.parent.type == "block":
         node = node.parent
 
     lines: list[str] = []
@@ -558,6 +578,8 @@ def _leading_comment(node: Node, src: bytes, max_lines: int = 12) -> str | None:
     while cur is not None and cur.type == "comment" and len(lines) < max_lines:
         if cur.end_point[0] + 1 < node.start_point[0]:
             break  # blank line between comment and definition
+        if _trails_code(cur, node):
+            break
         lines.append(_text(cur, src))
         node, cur = cur, cur.prev_sibling
     if not lines:

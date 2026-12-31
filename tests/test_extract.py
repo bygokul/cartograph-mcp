@@ -21,6 +21,43 @@ def kinds(parsed: ParsedFile) -> dict[str, str]:
     return {s.local_qualname: s.kind for s in parsed.symbols}
 
 
+@pytest.mark.parametrize(
+    ("path", "source", "expected"),
+    [
+        ("m.py", "OLD = 1  # old only\nFRESH = 2\n", None),
+        ("p.go", "package p\nconst (\n  Old = 1 // old only\n  Fresh = 2\n)\n", None),
+        (
+            "p.go",
+            "package p\n// Group docs.\nconst ( // group note\n  Fresh = 2\n)\n",
+            "Group docs.",
+        ),
+        ("x.js", "const old = 1; /* old\n   only */\nfunction fresh() {}", None),
+        ("x.js", "const old = 1; /* old */ /* only */\nfunction fresh() {}", None),
+        ("x.js", "const old = 1; /* old\n   only */ function fresh() {}", None),
+        (
+            "x.ts",
+            "const old = 1; // old only\n/** Fresh. */\nexport const fresh = () => 1;",
+            "Fresh.",
+        ),
+        ("x.ts", "/** Fresh. */ export function fresh() {}", "Fresh."),
+        ("x.ts", "/* One */ /* Two */\nfunction fresh() {}", "One\nTwo"),
+    ],
+)
+def test_only_leading_comments_become_docs(path: str, source: str, expected: str | None) -> None:
+    symbol = next(s for s in parse(path, source).symbols if s.name.lower() == "fresh")
+    assert symbol.docstring == expected
+
+
+def test_first_method_docs_stay_out_of_class_signature() -> None:
+    parsed = parse(
+        "m.py",
+        "class Cache:  # class only\n    # Fresh.\n    @decorator\n    def fresh(self): pass\n",
+    )
+    symbols = {s.local_qualname: s for s in parsed.symbols}
+    assert symbols["Cache"].signature == "class Cache"
+    assert symbols["Cache.fresh"].docstring == "# Fresh."
+
+
 # ---------------------------------------------------------------------------
 # Python
 # ---------------------------------------------------------------------------

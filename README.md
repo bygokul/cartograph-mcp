@@ -77,7 +77,7 @@ uv run --frozen --no-dev cartograph blast src/cartograph/graph/store.py
 Look for **Tests to run first** in the report. The index stays in `.cartograph/`.
 Use the results to prioritize tests and keep the full CI run.
 
-If you indexed this repository with the old parser pack, run
+If you indexed with the old parser pack or before the comment attribution fix, run
 `uv run --frozen --no-dev cartograph index . --force` once to refresh unchanged files.
 
 ### Wire it into an agent

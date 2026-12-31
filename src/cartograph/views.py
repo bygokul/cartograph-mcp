@@ -47,6 +47,11 @@ class TokenBudget:
         self.used += cost
         return True
 
+    def _block(self, line: str) -> None:
+        # Charge the separator and the content separately, even at the limit.
+        self.add()
+        self.add(line)
+
     def add_all(self, lines: Iterable[str]) -> int:
         added = 0
         for line in lines:
@@ -96,26 +101,20 @@ def symbol_detail_md(detail: SymbolDetail, *, budget: int = 1600) -> str:
     buf.add(f"## `{sym.qualname}`")
     buf.add(f"{sym.kind} · {sym.location}–{sym.end_line} · {sym.lang} · rank {sym.rank:.4f}")
     if sym.signature:
-        buf.add()
-        buf.add(f"```\n{_trim(sym.signature, 300)}\n```")
+        buf._block(f"```\n{_trim(sym.signature, 300)}\n```")
     if sym.docstring:
-        buf.add()
-        buf.add(_trim(sym.docstring, 400))
+        buf._block(_trim(sym.docstring, 400))
     if detail.members:
-        buf.add()
-        buf.add("**Members**")
+        buf._block("**Members**")
         buf.add_all(f"- `{m.name}` ({m.kind}) L{m.start_line}" for m in detail.members[:20])
     if detail.callers:
-        buf.add()
-        buf.add(f"**Called by** ({len(detail.callers)})")
+        buf._block(f"**Called by** ({len(detail.callers)})")
         buf.add_all(_neighbour_lines(detail.callers[:15]))
     if detail.callees:
-        buf.add()
-        buf.add(f"**Calls** ({len(detail.callees)})")
+        buf._block(f"**Calls** ({len(detail.callees)})")
         buf.add_all(_neighbour_lines(detail.callees[:15]))
     if detail.source:
-        buf.add()
-        buf.add(f"```{_fence_lang(sym.lang)}")
+        buf._block(f"```{_fence_lang(sym.lang)}")
         buf.add(detail.source)
         buf.add("```")
     return buf.render()
@@ -133,8 +132,7 @@ def neighbour_tree(
     arrow = "callers of" if direction == "up" else "callees of"
     buf.add(f"**{arrow} `{root.qualname}`** ({root.location})")
     if not neighbours:
-        buf.add()
-        buf.add(
+        buf._block(
             "_No edges at this confidence. Lower `min_confidence` (0.3 for recall) "
             "or widen `depth`; a symbol with no callers may also be an entry point._"
         )
@@ -149,8 +147,7 @@ def neighbour_tree(
         )
     low = sum(1 for n in neighbours if n.confidence < PRECISION_FLOOR)
     if low:
-        buf.add()
-        buf.add(f"_{low} edge(s) below 0.5 confidence — name-resolved, verify before acting._")
+        buf._block(f"_{low} edge(s) below 0.5 confidence — name-resolved, verify before acting._")
     return buf.render()
 
 
@@ -183,8 +180,7 @@ def _test_line(br: BlastRadius, path: str) -> str:
 def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
     buf = TokenBudget(budget)
     buf.add(f"## Blast radius — {br.kind} `{br.target}`")
-    buf.add()
-    buf.add(
+    buf._block(
         f"{len(br.files)} dependent file(s), {len(br.symbols)} affected symbol(s), "
         f"{len(br.tests)} test file(s)."
     )
@@ -209,14 +205,11 @@ def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
             for path, depth, is_test in br.files[:30]
         )
     if br.symbols:
-        buf.add()
-        buf.add("**Affected symbols**")
+        buf._block("**Affected symbols**")
         buf.add_all(_neighbour_lines(br.symbols[:25]))
     if not br.files and not br.symbols:
-        buf.add()
-        buf.add("_Nothing depends on this: it is a leaf, an entry point, or dead code._")
-    buf.add()
-    buf.add(
+        buf._block("_Nothing depends on this: it is a leaf, an entry point, or dead code._")
+    buf._block(
         "_Recall-first view (min_confidence 0.3): treat as a review checklist, "
         "not a proof of impact._"
     )
@@ -240,38 +233,32 @@ def architecture_md(arch: Architecture, *, budget: int = 2000, mermaid: bool = T
     )
 
     if arch.cycles:
-        buf.add()
-        buf.add(f"**⚠ {len(arch.cycles)} import cycle(s)**")
+        buf._block(f"**⚠ {len(arch.cycles)} import cycle(s)**")
         for cycle in arch.cycles[:5]:
             buf.add(f"- {' → '.join(cycle[:6])}{' → …' if len(cycle) > 6 else ''}")
     else:
-        buf.add()
-        buf.add("**No import cycles.** The module graph is a DAG.")
+        buf._block("**No import cycles.** The module graph is a DAG.")
 
     if arch.modules:
-        buf.add()
-        buf.add("**Largest modules**")
+        buf._block("**Largest modules**")
         buf.add_all(
             f"- `{name}` · {files} file(s), {syms} symbols, layer {arch.layers.get(name, 0)}"
             for name, files, syms in arch.modules[:12]
         )
 
     if arch.hotspots:
-        buf.add()
-        buf.add("**Hotspots** (highest PageRank — change these carefully)")
+        buf._block("**Hotspots** (highest PageRank — change these carefully)")
         buf.add_all(
             f"- `{sym.qualname}` · {sym.location} · fan-in {fan_in} · rank {sym.rank:.4f}"
             for sym, fan_in in arch.hotspots[:10]
         )
 
     if arch.entry_points:
-        buf.add()
-        buf.add("**Entry points** (exported, nothing in-repo calls them)")
+        buf._block("**Entry points** (exported, nothing in-repo calls them)")
         buf.add_all(f"- `{sym.qualname}` · {sym.location}" for sym in arch.entry_points[:8])
 
     if mermaid and arch.edges:
-        buf.add()
-        buf.add(mermaid_modules(arch.edges, arch.cycles))
+        buf._block(mermaid_modules(arch.edges, arch.cycles))
     return buf.render()
 
 
@@ -320,8 +307,7 @@ def file_summary_md(fs: FileSummary, *, budget: int = 1400) -> str:
     )
 
     if fs.symbols:
-        buf.add()
-        buf.add("**Defines**")
+        buf._block("**Defines**")
         buf.add_all(
             f"- L{s.start_line}–{s.end_line} `{s.name}` ({s.kind})"
             + (f" — {_first_line(s.docstring, 80)}" if s.docstring else "")
@@ -331,15 +317,12 @@ def file_summary_md(fs: FileSummary, *, budget: int = 1400) -> str:
     internal = [(m, t) for m, t, ext in fs.imports if not ext and t]
     external = sorted({m for m, _, ext in fs.imports if ext})
     if internal:
-        buf.add()
-        buf.add("**Imports (in-repo)**")
+        buf._block("**Imports (in-repo)**")
         buf.add_all(f"- `{target}`" for _, target in dict(internal).items())
     if external:
-        buf.add()
-        buf.add(f"**Imports (external)**: {', '.join(f'`{m}`' for m in external[:20])}")
+        buf._block(f"**Imports (external)**: {', '.join(f'`{m}`' for m in external[:20])}")
     if fs.imported_by:
-        buf.add()
-        buf.add(f"**Imported by** ({len(fs.imported_by)})")
+        buf._block(f"**Imported by** ({len(fs.imported_by)})")
         buf.add_all(f"- `{path}`" for path in fs.imported_by[:20])
     return buf.render()
 
@@ -347,8 +330,7 @@ def file_summary_md(fs: FileSummary, *, budget: int = 1400) -> str:
 def stats_md(stats: dict[str, Any]) -> str:
     buf = TokenBudget(900)
     buf.add("## Index stats")
-    buf.add()
-    buf.add(f"- root: `{stats.get('root')}`")
+    buf._block(f"- root: `{stats.get('root')}`")
     buf.add(f"- indexed at: {stats.get('indexed_at')}")
     buf.add(f"- db: `{stats.get('db_path')}` ({_bytes(int(stats.get('db_bytes') or 0))})")
     buf.add(f"- files: {stats.get('files')} · lines: {int(stats.get('lines') or 0):,}")
@@ -367,8 +349,7 @@ def stats_md(stats: dict[str, Any]) -> str:
         buf.add(f"- kinds: {', '.join(f'{k} {v}' for k, v in by_kind.items())}")
     reasons = stats.get("edge_reasons")
     if isinstance(reasons, dict):
-        buf.add()
-        buf.add("**Edge resolution by rule**")
+        buf._block("**Edge resolution by rule**")
         for reason, count in sorted(reasons.items(), key=lambda kv: -int(kv[1])):
             buf.add(f"- {reason}: {count}")
     return buf.render()
@@ -378,17 +359,9 @@ def stats_md(stats: dict[str, Any]) -> str:
 # helpers
 # ---------------------------------------------------------------------------
 
-_FENCE = {
-    "python": "python",
-    "typescript": "typescript",
-    "tsx": "tsx",
-    "javascript": "javascript",
-    "go": "go",
-}
-
 
 def _fence_lang(lang: str) -> str:
-    return _FENCE.get(lang, "")
+    return lang if lang in {"python", "typescript", "tsx", "javascript", "go"} else ""
 
 
 def _trim(text: str, limit: int) -> str:

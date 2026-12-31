@@ -1,6 +1,6 @@
 # Cartograph
 
-**Agent-native code intelligence.** Turn any repository into a queryable code graph and serve it to coding agents over [MCP](https://modelcontextprotocol.io) — so an agent can ask *"what breaks if I change this?"* instead of grepping and hoping.
+Find callers, trace dependencies, and choose which tests to run first. Cartograph indexes code locally and exposes the graph through a CLI and an [MCP](https://modelcontextprotocol.io) server.
 
 tree-sitter + SQLite. No embeddings, no vector store, no API keys, no server, no cost.
 
@@ -16,7 +16,7 @@ tree-sitter + SQLite. No embeddings, no vector store, no API keys, no server, no
 
 Give a coding agent a large unfamiliar repo and watch what it does: `grep`, read a file, `grep` again, read another file. It burns context reconstructing structure that a parser could have told it in one call — and it still misses the caller three modules away that its change just broke.
 
-The usual fix is RAG: embed the codebase, retrieve "similar" chunks. But *"who calls this function?"* is not a similarity question. It has an exact answer, and that answer lives in the call graph.
+The usual fix is RAG: embed the codebase, retrieve "similar" chunks. For *"who calls this function?"*, a call graph lets you follow references directly. Static analysis can still miss dynamic calls.
 
 Cartograph builds the graph, then hands agents ten tools shaped for how they actually work.
 
@@ -54,30 +54,30 @@ first. Static analysis can miss dependencies, so keep your full CI suite.
 
 ## Quickstart
 
-```bash
-uv tool install cartograph-mcp     # or: pipx install cartograph-mcp
+Which tests would you run if you changed the graph store? Try it on Cartograph itself.
+Use Git and [uv](https://docs.astral.sh/uv/). The first run downloads dependencies and
+may fetch language parsers. The PyPI package named `cartograph-mcp` is a different project.
 
-cartograph index ~/code/my-repo    # builds .cartograph/cartograph.db
-cartograph arch                    # modules, layers, cycles, hotspots
-cartograph blast src/auth/token.py # what a change here could break
-cartograph callers validate_token  # reverse call tree
+```bash
+git clone https://github.com/bygokul/cartograph-mcp.git
+cd cartograph-mcp
+uv run --frozen --no-dev cartograph index .
+uv run --frozen --no-dev cartograph blast src/cartograph/graph/store.py
 ```
+
+Look for **Tests to run first** in the report. The index stays in `.cartograph/`.
+Use the results to prioritize tests and keep the full CI run.
 
 ### Wire it into an agent
 
-Claude Code:
-
-```bash
-claude mcp add cartograph -- cartograph serve /path/to/repo
-```
-
-Or any MCP client, via `mcp.json`:
+Point your MCP client at the executable in this checkout. In the example below,
+replace both paths with absolute paths to the checkout and the repository to inspect.
 
 ```json
 {
   "mcpServers": {
     "cartograph": {
-      "command": "cartograph",
+      "command": "/path/to/cartograph-mcp/.venv/bin/cartograph",
       "args": ["serve", "/path/to/repo"]
     }
   }
@@ -316,7 +316,7 @@ Subclass `LanguageAdapter` (~40 lines) and drop in a `.scm` file. `GoAdapter` is
 ```bash
 git clone https://github.com/bygokul/cartograph-mcp && cd cartograph-mcp
 uv sync
-uv run pytest -q          # 254 tests
+uv run pytest -q
 uv run ruff check .
 uv run mypy               # strict
 ```

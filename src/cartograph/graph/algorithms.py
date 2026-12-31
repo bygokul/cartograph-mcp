@@ -2,7 +2,7 @@
 
 Deliberately dependency-free (no networkx, no scipy): the graphs here are sparse
 and the implementations are short, so vendoring a numeric stack would cost more
-than it buys -- and it keeps `pip install cartograph-mcp` cheap.
+than it buys.
 
 Why PageRank instead of embeddings? "Which `run` did you mean?" is a *structural*
 question, not a semantic one. The `run` that forty call sites depend on is the

@@ -170,14 +170,12 @@ TEMPLATE = """<!doctype html>
 
 <section>
   <h2>Try it</h2>
-  <pre class="terminal"><code>uv tool install cartograph-mcp
-
-cartograph index ~/code/my-repo
-cartograph arch
-cartograph blast src/auth/token.py
-
-# wire it into an agent
-claude mcp add cartograph -- cartograph serve ~/code/my-repo</code></pre>
+  <p>Use Git and uv to index this checkout. The first run can download dependencies
+  and language parsers. The package with this name on PyPI is a different project.</p>
+  <pre class="terminal"><code>git clone https://github.com/bygokul/cartograph-mcp.git
+cd cartograph-mcp
+uv run --frozen --no-dev cartograph index .
+uv run --frozen --no-dev cartograph blast src/cartograph/graph/store.py</code></pre>
 </section>
 
 <section>

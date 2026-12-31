@@ -8,7 +8,11 @@ also incremental, an edge could keep pointing at a symbol that had moved.
 
 from __future__ import annotations
 
+import os
+import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -383,3 +387,32 @@ def test_optimization_does_not_commit_an_unfinished_refresh(tmp_path: Path) -> N
             store.optimize()
             raise RuntimeError("interrupted")
         assert store.get_meta("root") is None
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="requires Git")
+def test_git_quoted_paths_reach_test_suggestions(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "core.quotePath", "true"], cwd=tmp_path, check=True)
+    (tmp_path / "core.py").write_text("def normalize(x): return x.strip()\n")
+    (tmp_path / ".gitignore").write_text("test_ignored.py\n")
+    tests = ["test_入口.py", "test_出口.py"]
+    for name in [*tests, "test_ignored.py"]:
+        (tmp_path / name).write_text(
+            "from core import normalize\ndef test_trim(): normalize(' a ')\n"
+        )
+    subprocess.run(["git", "add", "-f", tests[0]], cwd=tmp_path, check=True)
+
+    result = index_repo(tmp_path, db_path=tmp_path / "graph.db")
+    with Cartograph.load(result.db_path) as graph:
+        assert graph.blast_radius("core:normalize").tests == tests
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires byte filenames")
+def test_invalid_filename_does_not_block_indexing(tmp_path: Path) -> None:
+    (tmp_path / os.fsdecode(b"bad_\xff.py")).touch()
+    (tmp_path / "good.py").write_text("def good(): pass\n")
+    db = tmp_path / "graph.db"
+    assert index_repo(tmp_path, db_path=db).stats.files_indexed == 1
+    if shutil.which("git"):
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        assert index_repo(tmp_path, db_path=db).stats.files_skipped == 1

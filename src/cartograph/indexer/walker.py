@@ -8,6 +8,7 @@ always gets subtly wrong. Falls back to a filtered walk otherwise.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -72,9 +73,10 @@ def discover(
         if adapter is None or (languages is not None and adapter.name not in languages):
             continue
         try:
+            rel.encode("utf-8")  # SQLite TEXT cannot store surrogate-escaped filenames.
             if path.stat().st_size > max_bytes or not path.is_file():
                 continue
-        except OSError:
+        except (OSError, UnicodeEncodeError):
             continue
         out.append(path)
     return sorted(out)
@@ -87,9 +89,8 @@ def _is_git_repo(root: Path) -> bool:
 def _git_files(root: Path) -> Iterator[Path]:
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
+            ["git", "-C", str(root), "ls-files", "-zco", "--exclude-standard"],
             capture_output=True,
-            text=True,
             timeout=60,
             check=False,
         )
@@ -99,9 +100,14 @@ def _git_files(root: Path) -> Iterator[Path]:
     if proc.returncode != 0:
         yield from _walk(root)
         return
-    for line in proc.stdout.splitlines():
-        if line:
-            yield root / line
+    for name in proc.stdout.split(b"\0"):
+        if not name:
+            continue
+        try:
+            path = os.fsdecode(name)
+        except UnicodeDecodeError:
+            continue
+        yield root / path
 
 
 def _walk(root: Path) -> Iterator[Path]:

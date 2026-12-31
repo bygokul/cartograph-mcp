@@ -4,9 +4,9 @@
 
 tree-sitter + SQLite. No embeddings, no vector store, no API keys, no server, no cost.
 
-**[→ Live demo](https://gokulraj2210.github.io/cartograph-mcp/)** — generated from a real index of this repo on every push.
+**[→ Live demo](https://bygokul.github.io/cartograph-mcp/)** — generated from a real index of this repo on every push.
 
-[![CI](https://github.com/GokulRaj2210/cartograph-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/GokulRaj2210/cartograph-mcp/actions/workflows/ci.yml)
+[![CI](https://github.com/bygokul/cartograph-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/bygokul/cartograph-mcp/actions/workflows/ci.yml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 ![License MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -314,7 +314,7 @@ Subclass `LanguageAdapter` (~40 lines) and drop in a `.scm` file. `GoAdapter` is
 ## Development
 
 ```bash
-git clone https://github.com/GokulRaj2210/cartograph-mcp && cd cartograph-mcp
+git clone https://github.com/bygokul/cartograph-mcp && cd cartograph-mcp
 uv sync
 uv run pytest -q          # 254 tests
 uv run ruff check .

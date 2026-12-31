@@ -25,9 +25,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/GokulRaj2210/cartograph-mcp"
-Repository = "https://github.com/GokulRaj2210/cartograph-mcp"
-Issues = "https://github.com/GokulRaj2210/cartograph-mcp/issues"
+Homepage = "https://github.com/bygokul/cartograph-mcp"
+Repository = "https://github.com/bygokul/cartograph-mcp"
+Issues = "https://github.com/bygokul/cartograph-mcp/issues"
 
 [project.scripts]
 cartograph = "cartograph.cli:app"

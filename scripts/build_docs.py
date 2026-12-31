@@ -44,7 +44,7 @@ TEMPLATE = """<!doctype html>
     instead of grepping and hoping.</p>
     <p class="badges">
       <a class="btn primary"
-         href="https://github.com/GokulRaj2210/cartograph-mcp">View on GitHub</a>
+         href="https://github.com/bygokul/cartograph-mcp">View on GitHub</a>
       <span class="chip">no embeddings</span>
       <span class="chip">no API keys</span>
       <span class="chip">$0 to run</span>
@@ -204,8 +204,8 @@ claude mcp add cartograph -- cartograph serve ~/code/my-repo</code></pre>
 </main>
 
 <footer class="wrap">
-  <p>MIT licensed · built by <a href="https://github.com/GokulRaj2210">Gokul Raj</a> ·
-  <a href="https://github.com/GokulRaj2210/cartograph-mcp">source</a></p>
+  <p>MIT licensed · built by <a href="https://github.com/bygokul">Gokul Raj</a> ·
+  <a href="https://github.com/bygokul/cartograph-mcp">source</a></p>
 </footer>
 
 <script type="module">

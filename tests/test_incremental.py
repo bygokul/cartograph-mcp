@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from unittest.mock import patch
+
+import pytest
 
 from cartograph.graph.store import GraphStore
 from cartograph.indexer.pipeline import index_repo
@@ -49,6 +52,51 @@ def test_graph_is_identical_after_a_noop_reindex(scratch_repo: Path, tmp_path: P
     before = (qualnames(db), edge_names(db))
     index_repo(scratch_repo, db_path=db)
     assert (qualnames(db), edge_names(db)) == before
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("stage", ["resolving imports", "resolving call graph", "ranking symbols"])
+def test_interrupted_refresh_keeps_the_previous_graph(
+    stage: str, force: bool, tmp_path: Path
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = repo / "sample.py"
+    source.write_text("def leaf(): return 1\ndef caller(): return leaf()\n")
+    db = tmp_path / "live.db"
+    index_repo(repo, db_path=db)
+
+    def snapshot(path: Path) -> tuple[set[tuple[str, str]], dict[str, float]]:
+        # Read through a separate connection while the writer is still inside index_repo.
+        with GraphStore.open(path, create=False) as reader:
+            calls = reader.conn.execute(
+                "SELECT s.qualname, d.qualname FROM edges e "
+                "JOIN symbols s ON s.id = e.src_id JOIN symbols d ON d.id = e.dst_id"
+            )
+            ranks = reader.conn.execute("SELECT qualname, rank FROM symbols")
+            return {(s, d) for s, d in calls}, dict(ranks)
+
+    before = snapshot(db)
+    source.write_text(source.read_text() + "def added(): return leaf()\n")
+
+    def interrupt(phase: str, done: int, total: int) -> None:
+        if phase == stage:
+            assert snapshot(db) == before
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        index_repo(repo, db_path=db, force=force, progress=interrupt)
+    assert snapshot(db) == before
+
+    retry = index_repo(repo, db_path=db)
+    assert retry.stats.files_indexed == 1
+    clean = tmp_path / "clean.db"
+    index_repo(repo, db_path=clean)
+    calls, ranks = snapshot(db)
+    expected_calls, expected_ranks = snapshot(clean)
+    assert ("sample:added", "sample:leaf") in calls
+    assert calls == expected_calls
+    assert ranks == pytest.approx(expected_ranks)
 
 
 def test_editing_a_file_reparses_only_that_file(scratch_repo: Path, tmp_path: Path) -> None:
@@ -161,6 +209,39 @@ def test_force_rebuilds_everything(scratch_repo: Path, tmp_path: Path) -> None:
     forced = index_repo(scratch_repo, db_path=db, force=True)
     assert forced.stats.files_indexed == first.stats.files_indexed
     assert forced.stats.files_skipped == 0
+
+
+def test_force_recovers_when_only_search_entries_were_deleted(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "sample.py").write_text("def marker(): pass\n")
+    db = tmp_path / "index.db"
+    index_repo(repo, db_path=db)
+    with GraphStore.open(db) as store:
+        # Simulate an older refresh interrupted between clearing search and deleting files.
+        store.conn.execute("INSERT INTO symbol_fts(symbol_fts) VALUES ('delete-all')")
+        assert not store.search("marker")
+
+    index_repo(repo, db_path=db, force=True)
+    with GraphStore.open(db) as store:
+        assert [sym.name for sym in store.search("marker")] == ["marker"]
+
+
+def test_failed_reparse_still_resolves_callers(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    target = repo / "target.py"
+    target.write_text("def leaf(): pass\n")
+    (repo / "user.py").write_text("from target import leaf\ndef caller(): leaf()\n")
+    db = tmp_path / "index.db"
+    index_repo(repo, db_path=db)
+
+    target.write_text("def updated(): pass\n")
+    with patch("cartograph.indexer.pipeline.extract_file", side_effect=ValueError("bad input")):
+        result = index_repo(repo, db_path=db)
+    assert result.failures and result.stats.files_indexed == 0
+    assert ("user:caller", "leaf") in edge_names(db)
+    assert index_repo(repo, db_path=db).stats.files_indexed == 1
 
 
 def test_ranks_are_recomputed_after_an_edit(scratch_repo: Path, tmp_path: Path) -> None:
@@ -293,3 +374,12 @@ def test_a_single_edit_still_reresolves_globally(scratch_repo: Path, tmp_path: P
     conn.close()
     assert row is not None, "the call site itself should still be recorded"
     assert row[0] is None, "edge must not still resolve to the renamed symbol"
+
+
+def test_optimization_does_not_commit_an_unfinished_refresh(tmp_path: Path) -> None:
+    with GraphStore.open(tmp_path / "index.db") as store:
+        with pytest.raises(RuntimeError, match="interrupted"), store.transaction():
+            store.set_meta("root", "new-root")
+            store.optimize()
+            raise RuntimeError("interrupted")
+        assert store.get_meta("root") is None

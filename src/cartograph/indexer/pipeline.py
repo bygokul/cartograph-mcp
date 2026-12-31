@@ -1,9 +1,7 @@
 """The index pipeline: discover -> parse -> store -> resolve -> rank.
 
-Incremental by content hash. A file is reparsed only when its sha256 moved, but
-*resolution and ranking always run over the whole graph* -- see the note in
-schema.sql. That split is the point: parsing is the expensive part and is
-avoided; resolution is cheap and must be global to stay correct.
+Content hashes let us skip parsing unchanged files. Changes can affect callers
+anywhere in the graph, so we resolve and rank globally when its inputs change.
 """
 
 from __future__ import annotations
@@ -56,18 +54,14 @@ def index_repo(
     paths = discover(root, languages)
     stats.files_scanned = len(paths)
 
-    with GraphStore.open(db_path) as store:
+    # SQLite starts the write transaction at the first delete or insert, after parsing.
+    # Publish the hashes and the graph together so an interrupted refresh is retried.
+    with GraphStore.open(db_path) as store, store.transaction():
         known = {} if force else store.file_hashes()
-        if force:
-            store.delete_files(list(store.file_hashes()))
-
         rel_paths = [p.relative_to(root).as_posix() for p in paths]
         present = set(rel_paths)
-
         removed = [path for path in known if path not in present]
-        if removed:
-            store.delete_files(removed)
-            stats.files_removed = len(removed)
+        stats.files_removed = len(removed)
 
         todo: list[tuple[Path, str]] = []
         for path, rel in zip(paths, rel_paths, strict=True):
@@ -79,41 +73,32 @@ def index_repo(
                 continue
             todo.append((path, rel))
 
-        if todo:
-            store.delete_files([rel for _, rel in todo if rel in known])
-
         parsed_files, failures = _parse_all(todo, jobs=jobs, progress=progress)
 
-        with store.transaction():
-            for parsed in parsed_files:
-                store.insert_file(parsed)
-                stats.files_indexed += 1
-                stats.symbols += len(parsed.symbols)
-                stats.imports += len(parsed.imports)
-                stats.by_lang[parsed.lang] = stats.by_lang.get(parsed.lang, 0) + 1
+        # A changed file can fail to parse. Dropping its old symbols still changes the graph.
+        dropped = removed + [rel for _, rel in todo if rel in known]
+        if force:
+            store.clear_files()
+        else:
+            store.delete_files(dropped)
+        for parsed in parsed_files:
+            store.insert_file(parsed)
+        stats.files_indexed = len(parsed_files)
 
-        # Resolution and ranking are global, so they are skipped only when the
-        # inputs are provably unchanged: no file was added, reparsed or removed
-        # means `refs` and `symbols` are bit-identical, and resolution is a pure
-        # function of those two tables. This keeps a no-op reindex ~instant
-        # (7.5s -> ~0.4s on Django) without ever serving a stale graph.
-        graph_inputs_changed = bool(parsed_files) or stats.files_removed > 0
+        graph_inputs_changed = force or bool(parsed_files or dropped)
         if graph_inputs_changed:
             if progress:
                 progress("resolving imports", 0, 0)
-            with store.transaction():
-                resolver.resolve_imports(store)
+            resolver.resolve_imports(store)
 
             if progress:
                 progress("resolving call graph", 0, 0)
-            with store.transaction():
-                report = resolver.resolve_references(store)
+            report = resolver.resolve_references(store)
 
             if progress:
                 progress("ranking symbols", 0, 0)
-            with store.transaction():
-                ranks = pagerank(store.call_edges(), store.all_symbol_ids())
-                store.set_ranks(ranks)
+            ranks = pagerank(store.call_edges(), store.all_symbol_ids())
+            store.set_ranks(ranks)
         else:
             report = resolver.report_from_store(store)
 
@@ -130,9 +115,7 @@ def index_repo(
         store.set_meta("indexed_at", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         store.set_meta("languages", ",".join(sorted(stats.by_lang)))
         if graph_inputs_changed:
-            store.optimize()  # ANALYZE + FTS merge; pointless if nothing moved
-        else:
-            store.conn.commit()
+            store.optimize()
 
     stats.duration_s = time.perf_counter() - started
     return IndexResult(stats=stats, resolution=report, db_path=db_path, failures=tuple(failures))

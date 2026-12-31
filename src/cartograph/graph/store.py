@@ -172,12 +172,9 @@ class GraphStore:
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
-        try:
+        # Roll back on interrupts too, before close() can commit pending writes.
+        with self.conn:
             yield self.conn
-            self.conn.commit()
-        except Exception:
-            self.conn.rollback()
-            raise
 
     # -- meta ----------------------------------------------------------------
 
@@ -199,6 +196,11 @@ class GraphStore:
             row["path"]: row["sha256"]
             for row in self.conn.execute("SELECT path, sha256 FROM files")
         }
+
+    def clear_files(self) -> None:
+        """Rebuilds must work even if an interrupted older index lost some FTS rows."""
+        self.conn.execute("INSERT INTO symbol_fts(symbol_fts) VALUES ('delete-all')")
+        self.conn.execute("DELETE FROM files")
 
     def delete_files(self, paths: Iterable[str]) -> int:
         paths = list(paths)
@@ -388,10 +390,9 @@ class GraphStore:
         )
 
     def optimize(self) -> None:
-        self.conn.commit()
+        """Run index maintenance in the caller's transaction."""
         self.conn.execute("INSERT INTO symbol_fts (symbol_fts) VALUES ('optimize')")
         self.conn.execute("ANALYZE")
-        self.conn.commit()
 
     # -- lookups -------------------------------------------------------------
 

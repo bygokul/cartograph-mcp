@@ -196,9 +196,9 @@ That correction is why the numbers below are lower than earlier versions of this
 
 ### 6. Parsing is incremental; resolution never is
 
-A file is reparsed only when its sha256 moves. But raw references are stored as *facts* in a `refs` table, and `edges` is recomputed as a pure function of (refs × symbols) whenever anything changed.
+Cartograph checks file hashes and parses changed files before writing to SQLite. A definition can move while its callers stay the same, so a change anywhere triggers a fresh pass over the whole graph to resolve calls and rank symbols.
 
-This is what makes "reindex after every edit" trustworthy. If resolution were also incremental, editing one file could leave an edge in *another* file pointing at a symbol that had moved. Global re-resolution makes that structurally impossible. ([test](tests/test_incremental.py))
+File hashes, symbols, resolved calls, and ranks commit together. If a refresh stops halfway through, queries still see the previous index as long as the database schema has not changed. Run `cartograph index .` again to retry the changes. If an older version left a partial index, run `cartograph index . --force` once to rebuild it. Use the same `--db` path as before if you set one. ([Recovery test](tests/test_incremental.py))
 
 The cost is real, so there is exactly one safe shortcut: if no file was added, reparsed, or removed, both input tables are unchanged and resolution is provably identical — so it is skipped. That took a no-op reindex of Django from **7.5s to 0.67s** with a byte-identical graph.
 

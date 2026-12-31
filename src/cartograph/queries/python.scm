@@ -20,11 +20,6 @@
 
 ; Module-level SCREAMING_CASE assignments read as constants. extract.py filters
 ; on case so ordinary module-level locals don't pollute the graph.
-;
-; Note: tree-sitter-python >=0.26 makes a module-level assignment a *direct*
-; child of (module); older grammars wrapped it in (expression_statement). Both
-; shapes are matched so the query survives a grammar bump either way.
-(module (assignment left: (identifier)) @def.const)
 (module (expression_statement (assignment left: (identifier)) @def.const))
 
 ; --- references ------------------------------------------------------------

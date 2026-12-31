@@ -20,7 +20,10 @@ dependencies = [
   "mcp>=2.0.0",
   "rich>=13.7",
   "tree-sitter>=0.25",
-  "tree-sitter-language-pack==1.14.3",
+  "tree-sitter-go==0.25.0",
+  "tree-sitter-javascript==0.25.0",
+  "tree-sitter-python==0.25.0",
+  "tree-sitter-typescript==0.23.2",
   "typer>=0.12",
 ]
 
@@ -72,10 +75,6 @@ python_version = "3.11"
 files = ["src/cartograph"]
 strict = true
 warn_unreachable = true
-
-[[tool.mypy.overrides]]
-module = ["tree_sitter_language_pack.*"]
-ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

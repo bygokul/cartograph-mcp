@@ -68,6 +68,11 @@ def free_function(a, b=2):
     assert "lowercase_global" not in found
 
 
+def test_python_constant_keeps_its_leading_comment() -> None:
+    parsed = parse("m.py", "#: Timeout in seconds.\nTIMEOUT = 30\n")
+    assert parsed.symbols[0].docstring == "#: Timeout in seconds."
+
+
 def test_python_docstrings_and_signatures() -> None:
     parsed = parse(
         "m.py",
@@ -169,6 +174,12 @@ def test_typescript_export_marks_symbols_exported() -> None:
     exported = {s.name: s.exported for s in parsed.symbols}
     assert exported["shown"] is True
     assert exported["hidden"] is True  # no leading underscore; export is a bonus signal
+
+
+def test_jsx_expression_keeps_its_call() -> None:
+    parsed = parse("web/Button.jsx", "function Button() { return <button>{label()}</button>; }")
+    assert kinds(parsed)["Button"] == "function"
+    assert any(ref.dst_name == "label" and ref.kind == "calls" for ref in parsed.references)
 
 
 def test_javascript_class_heritage() -> None:

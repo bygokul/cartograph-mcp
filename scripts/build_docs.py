@@ -170,8 +170,9 @@ TEMPLATE = """<!doctype html>
 
 <section>
   <h2>Try it</h2>
-  <p>Use Git and uv to index this checkout. The first run can download dependencies
-  and language parsers. The package with this name on PyPI is a different project.</p>
+  <p>Use Git and uv to index this checkout. The first run installs the language grammars
+  with the other dependencies. Indexing then works offline. The package with this name
+  on PyPI is a different project.</p>
   <pre class="terminal"><code>git clone https://github.com/bygokul/cartograph-mcp.git
 cd cartograph-mcp
 uv run --frozen --no-dev cartograph index .

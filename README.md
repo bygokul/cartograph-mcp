@@ -55,8 +55,9 @@ first. Static analysis can miss dependencies, so keep your full CI suite.
 ## Quickstart
 
 Which tests would you run if you changed the graph store? Try it on Cartograph itself.
-Use Git and [uv](https://docs.astral.sh/uv/). The first run downloads dependencies and
-may fetch language parsers. The PyPI package named `cartograph-mcp` is a different project.
+Use Git and [uv](https://docs.astral.sh/uv/). The first run installs all five language
+grammars along with the other dependencies. After that, indexing works offline.
+The PyPI package named `cartograph-mcp` is a different project.
 
 ```bash
 git clone https://github.com/bygokul/cartograph-mcp.git
@@ -67,6 +68,9 @@ uv run --frozen --no-dev cartograph blast src/cartograph/graph/store.py
 
 Look for **Tests to run first** in the report. The index stays in `.cartograph/`.
 Use the results to prioritize tests and keep the full CI run.
+
+If you indexed this repository with the old parser pack, run
+`uv run --frozen --no-dev cartograph index . --force` once to refresh unchanged files.
 
 ### Wire it into an agent
 

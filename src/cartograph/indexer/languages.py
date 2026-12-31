@@ -18,8 +18,20 @@ from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar
 
+import tree_sitter_go
+import tree_sitter_javascript
+import tree_sitter_python
+import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser, Query
-from tree_sitter_language_pack import get_language, get_parser
+
+# Grammars ship with the installed packages. Each parse needs its own mutable parser.
+_LANGUAGES = {
+    "python": Language(tree_sitter_python.language()),
+    "javascript": Language(tree_sitter_javascript.language()),
+    "typescript": Language(tree_sitter_typescript.language_typescript()),
+    "tsx": Language(tree_sitter_typescript.language_tsx()),
+    "go": Language(tree_sitter_go.language()),
+}
 
 QUERY_DIR = Path(__file__).resolve().parent.parent / "queries"
 
@@ -62,10 +74,10 @@ class LanguageAdapter:
     # -- tree-sitter plumbing ------------------------------------------------
 
     def parser(self) -> Parser:
-        return get_parser(self.ts_name)
+        return Parser(self.language())
 
     def language(self) -> Language:
-        return get_language(self.ts_name)
+        return _LANGUAGES[self.ts_name]
 
     def queries(self) -> list[Query]:
         return [_compile(self.ts_name, f) for f in self.query_files]
@@ -477,7 +489,7 @@ def adapter_for_language(name: str) -> LanguageAdapter | None:
 @lru_cache(maxsize=32)
 def _compile(ts_name: str, query_file: str) -> Query:
     source = (QUERY_DIR / query_file).read_text(encoding="utf-8")
-    return Query(get_language(ts_name), source)
+    return Query(_LANGUAGES[ts_name], source)
 
 
 def _text(node: Node | None, src: bytes) -> str:
@@ -519,6 +531,7 @@ _DOC_WRAPPERS = frozenset(
         "lexical_declaration",
         "variable_declaration",
         "decorated_definition",
+        "expression_statement",
         "const_declaration",
         "type_declaration",
         "var_declaration",

@@ -15,6 +15,11 @@ Two lessons are encoded here:
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 from tree_sitter import Query, QueryError
 
@@ -93,6 +98,22 @@ def test_queries_capture_something(adapter: LanguageAdapter) -> None:
     assert parsed.references, f"{adapter.name}: extracted no references"
     if adapter.name != "go":  # the Go sample's only import is stdlib, still parsed
         assert parsed.imports, f"{adapter.name}: extracted no imports"
+
+
+def test_first_parse_without_downloads(tmp_path: Path) -> None:
+    """Start a fresh interpreter so earlier tests cannot warm the parser cache."""
+    offline = "http://127.0.0.1:1"
+    env = dict(os.environ, HOME=str(tmp_path), XDG_CACHE_HOME=str(tmp_path))
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        env[key] = env[key.lower()] = offline
+    env["NO_PROXY"] = env["no_proxy"] = ""
+    script = """
+from cartograph.indexer.languages import ADAPTERS
+for adapter in ADAPTERS:
+    adapter.parser().parse(b"")
+    adapter.queries()
+"""
+    subprocess.run([sys.executable, "-c", script], env=env, check=True, timeout=30)
 
 
 def test_every_query_file_is_used() -> None:

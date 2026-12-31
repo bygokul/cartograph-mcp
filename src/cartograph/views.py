@@ -184,7 +184,8 @@ def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
         buf.add_all(f"- `{path}`" for path in shown)
     if br.files:
         buf.add()
-        buf.add("**Dependent files** (by import distance)")
+        relation = "import" if br.kind == "file" else "call"
+        buf.add(f"**Dependent files** (by {relation} distance)")
         buf.add_all(
             f"- `{path}` · d{depth}{' · test' if is_test else ''}"
             for path, depth, is_test in br.files[:30]

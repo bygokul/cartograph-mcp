@@ -179,6 +179,31 @@ def test_blast_radius_view_leads_with_tests(graph: Cartograph) -> None:
     assert out.index("Tests to run first") < out.index("Dependent files")
 
 
+def test_blast_radius_distinguishes_call_and_import_distance(graph: Cartograph) -> None:
+    by_symbol = graph.blast_radius("app.helpers:normalize")
+    assert by_symbol.files == [
+        ("src/app/core.py", 1, False),
+        ("src/app/api.py", 3, False),
+        ("tests/test_core.py", 3, True),
+    ]
+    out = views.blast_radius_md(by_symbol)
+    assert "by call distance" in out
+    assert "`tests/test_core.py` · d3 · test" in out
+
+    by_file = views.blast_radius_md(graph.blast_radius("src/app/helpers.py"))
+    assert "by import distance" in by_file
+    assert "`tests/test_core.py` · d2 · test" in by_file
+
+
+def test_caller_distance_counts_same_file_hops(graph: Cartograph) -> None:
+    target = "app.core:Engine._prepare"
+    assert graph.blast_radius(target, limit=1).files == []
+    assert graph.blast_radius(target).files == [
+        ("src/app/api.py", 2, False),
+        ("tests/test_core.py", 2, True),
+    ]
+
+
 def test_blast_radius_marks_the_test_display_cap(graph: Cartograph) -> None:
     radius = graph.blast_radius("src/app/helpers.py", limit=1)
     radius.tests = [f"test_{i}.py" for i in range(26)]

@@ -242,11 +242,16 @@ class Cartograph:
         tests = self.store.caller_tests(symbol, depth=depth, min_confidence=min_confidence)
         test_paths = set(tests)
         shown = callers[:limit]
-        touched = {n.symbol.path for n in shown} - {symbol.path}
+        # Callers arrive nearest first. Later calls in the same file may be deeper.
+        distances: dict[str, int] = {}
+        for caller in shown:
+            if caller.symbol.path != symbol.path:
+                distances.setdefault(caller.symbol.path, caller.depth)
+        paths = sorted(distances, key=lambda path: (distances[path], path))
         return BlastRadius(
             target=symbol.qualname,
             kind="symbol",
-            files=[(p, 1, p in test_paths) for p in sorted(touched)],
+            files=[(p, distances[p], p in test_paths) for p in paths],
             symbols=shown,
             tests=tests,
             truncated=len(callers) > limit,

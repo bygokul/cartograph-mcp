@@ -524,12 +524,10 @@ class GraphStore:
     ) -> list[Neighbour]:
         return self._traverse(symbol_id, depth, min_confidence, limit, direction="down")
 
-    def _traverse(
-        self, symbol_id: int, depth: int, min_confidence: float, limit: int, *, direction: str
-    ) -> list[Neighbour]:
-        depth = max(1, min(depth, 8))
+    @staticmethod
+    def _call_reach(direction: str) -> str:
         near, far = ("dst_id", "src_id") if direction == "up" else ("src_id", "dst_id")
-        sql = f"""
+        return f"""
             WITH RECURSIVE reach(id, depth, confidence, line, reason) AS (
                 SELECT e.{far}, 1, e.confidence, e.line, e.reason
                 FROM edges e
@@ -541,6 +539,37 @@ class GraphStore:
                 WHERE r.depth < :maxd AND e.{far} IS NOT NULL
                   AND e.kind IN {_CALL_KINDS!r} AND e.confidence >= :minc
             )
+        """
+
+    def caller_tests(self, symbol: Symbol, *, depth: int, min_confidence: float) -> list[str]:
+        """Find test files before the caller display limit can hide them."""
+        sql = f"""
+            {self._call_reach("up")}
+            SELECT f.path
+            FROM reach r
+            JOIN symbols s ON s.id = r.id
+            JOIN files f ON f.id = s.file_id
+            WHERE f.is_test AND f.path != :path
+            GROUP BY f.path
+            ORDER BY MIN(r.depth), f.path
+        """
+        rows = self.conn.execute(
+            sql,
+            {
+                "root": symbol.id,
+                "path": symbol.path,
+                "minc": min_confidence,
+                "maxd": max(1, min(depth, 8)),
+            },
+        )
+        return [row["path"] for row in rows]
+
+    def _traverse(
+        self, symbol_id: int, depth: int, min_confidence: float, limit: int, *, direction: str
+    ) -> list[Neighbour]:
+        depth = max(1, min(depth, 8))
+        sql = f"""
+            {self._call_reach(direction)}
             SELECT {_SYMBOL_COLUMNS}, MIN(r.depth) AS depth,
                    MAX(r.confidence) AS confidence, MIN(r.line) AS line,
                    MIN(r.reason) AS reason

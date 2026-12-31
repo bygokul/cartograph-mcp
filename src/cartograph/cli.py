@@ -260,7 +260,9 @@ def calls_cmd(
 def blast_cmd(
     target: Annotated[str, typer.Argument(help="File path or symbol name")],
     depth: Annotated[int, typer.Option("--depth", "-d", min=1, max=6)] = 3,
-    limit: Annotated[int, typer.Option("--limit", "-n")] = 60,
+    limit: Annotated[
+        int, typer.Option("--limit", "-n", min=1, help="File and symbol details per section")
+    ] = 60,
     db: DbOption = None,
 ) -> None:
     """Impact analysis: what a change here could break, and which tests to run."""

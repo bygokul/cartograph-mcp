@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from cartograph.indexer.pipeline import index_repo
 from cartograph.service import BROAD, PRECISE, Cartograph
 
 
@@ -163,6 +164,46 @@ def test_blast_radius_finds_the_test_file(graph: Cartograph) -> None:
     """The whole point: tell me which tests to run."""
     radius = graph.blast_radius("src/app/core.py")
     assert "tests/test_core.py" in radius.tests
+
+
+@pytest.mark.parametrize(
+    ("target", "depth"), [("src/app/helpers.py", 2), ("app.helpers:normalize", 3)]
+)
+def test_blast_limit_keeps_transitive_tests(graph: Cartograph, target: str, depth: int) -> None:
+    full = graph.blast_radius(target, depth=depth)
+    small = graph.blast_radius(target, depth=depth, limit=1)
+    assert small.tests == full.tests == ["tests/test_core.py"]
+    assert small.files == [("src/app/core.py", 1, False)]
+    assert small.symbols == full.symbols[:1]
+    assert small.truncated
+    assert not graph.blast_radius(target, depth=depth - 1, limit=1).tests
+
+
+def test_blast_limit_must_be_positive(graph: Cartograph) -> None:
+    with pytest.raises(ValueError, match="limit"):
+        graph.blast_radius("src/app/helpers.py", limit=0)
+
+
+def test_blast_limit_respects_call_confidence_but_keeps_imports(graph: Cartograph) -> None:
+    assert not graph.blast_radius("app.helpers:normalize", min_confidence=PRECISE, limit=1).tests
+    by_file = graph.blast_radius("src/app/helpers.py", min_confidence=PRECISE, limit=1)
+    assert by_file.tests == ["tests/test_core.py"]
+
+
+def test_blast_prioritizes_nearby_tests_beyond_default_limit(tmp_path: Path) -> None:
+    (tmp_path / "base.py").write_text("def fetch(): return 1\n")
+    (tmp_path / "api.py").write_text("from base import fetch\ndef read(): return fetch()\n")
+    (tmp_path / "test_z.py").write_text("from base import fetch\ndef test_direct(): fetch()\n")
+    for i in range(61):
+        (tmp_path / f"test_{i:02}.py").write_text(
+            "from api import read\ndef test_a(): read()\ndef test_b(): read()\n"
+        )
+    indexed = index_repo(tmp_path, db_path=tmp_path / "index.db")
+    with Cartograph.load(indexed.db_path) as graph:
+        for target in ("base.py", "base:fetch"):
+            radius = graph.blast_radius(target)
+            assert radius.tests == ["test_z.py", *(f"test_{i:02}.py" for i in range(61))]
+            assert radius.truncated
 
 
 def test_blast_radius_excludes_same_file_symbols(graph: Cartograph) -> None:

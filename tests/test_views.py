@@ -179,6 +179,15 @@ def test_blast_radius_view_leads_with_tests(graph: Cartograph) -> None:
     assert out.index("Tests to run first") < out.index("Dependent files")
 
 
+def test_blast_radius_marks_the_test_display_cap(graph: Cartograph) -> None:
+    radius = graph.blast_radius("src/app/helpers.py", limit=1)
+    radius.tests = [f"test_{i}.py" for i in range(26)]
+    out = views.blast_radius_md(radius)
+    assert "up to 25 of 26" in out
+    assert "test_24.py" in out
+    assert "test_25.py" not in out
+
+
 def test_blast_radius_view_states_its_bias(graph: Cartograph) -> None:
     out = views.blast_radius_md(graph.blast_radius("src/app/core.py"))
     assert "Recall-first" in out

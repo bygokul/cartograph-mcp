@@ -174,10 +174,14 @@ def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
         f"{len(br.files)} dependent file(s), {len(br.symbols)} affected symbol(s), "
         f"{len(br.tests)} test file(s)."
     )
+    if br.truncated:
+        buf.add("_File or symbol details limited. Test suggestions use the full search depth._")
     if br.tests:
         buf.add()
-        buf.add("**Tests to run first**")
-        buf.add_all(f"- `{path}`" for path in br.tests[:25])
+        shown = br.tests[:25]
+        note = f" (up to {len(shown)} of {len(br.tests)})" if len(shown) < len(br.tests) else ""
+        buf.add(f"**Tests to run first**{note}")
+        buf.add_all(f"- `{path}`" for path in shown)
     if br.files:
         buf.add()
         buf.add("**Dependent files** (by import distance)")

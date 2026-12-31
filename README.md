@@ -44,7 +44,11 @@ $ cartograph blast src/cartograph/graph/store.py
 …
 ```
 
-One call, before the edit. Not seven greps after the test suite goes red.
+Use `cartograph blast src/cartograph/graph/store.py --limit 1` for a short report.
+The limit trims file and symbol details. Cartograph still looks for tests across
+the requested depth and lists up to 25, nearest first. File queries follow
+imports. Symbol queries follow callers. Use the list to choose what to run
+first. Static analysis can miss dependencies, so keep your full CI suite.
 
 ---
 

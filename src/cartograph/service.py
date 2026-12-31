@@ -206,10 +206,13 @@ class Cartograph:
         limit: int = 60,
     ) -> BlastRadius:
         """What breaks if ``target`` changes: dependent files, callers, and tests."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
         paths = self.store.match_files(target)
         if paths:
             path = paths[0]
-            files = self.store.dependent_files(path, depth=depth, limit=limit)
+            # Read the narrow import rows once. A distant test can follow many direct imports.
+            files = self.store.dependent_files(path, depth=depth, limit=-1)
             symbols: list[Neighbour] = []
             for sym in self.store.symbols_in_file(path, limit=40):
                 # Only callers *outside* the file are impact: a sibling function
@@ -222,35 +225,32 @@ class Cartograph:
                     )
                     if caller.symbol.path != path
                 )
+            symbols = _dedupe_neighbours(symbols)
             return BlastRadius(
                 target=path,
                 kind="file",
-                files=files,
-                symbols=_dedupe_neighbours(symbols)[:limit],
-                tests=sorted({p for p, _, is_test in files if is_test}),
-                truncated=len(files) >= limit,
+                files=files[:limit],
+                symbols=symbols[:limit],
+                tests=[p for p, _, is_test in files if is_test],
+                truncated=len(files) > limit or len(symbols) > limit,
             )
 
         symbol = self._one(target)
         callers = self.store.callers(
-            symbol.id, depth=depth, min_confidence=min_confidence, limit=limit
+            symbol.id, depth=depth, min_confidence=min_confidence, limit=limit + 1
         )
-        touched = {n.symbol.path for n in callers} | {symbol.path}
-        file_rows = [(p, 1, self._is_test(p)) for p in sorted(touched) if p != symbol.path]
+        tests = self.store.caller_tests(symbol, depth=depth, min_confidence=min_confidence)
+        test_paths = set(tests)
+        shown = callers[:limit]
+        touched = {n.symbol.path for n in shown} - {symbol.path}
         return BlastRadius(
             target=symbol.qualname,
             kind="symbol",
-            files=file_rows,
-            symbols=callers,
-            tests=sorted({p for p, _, is_test in file_rows if is_test}),
-            truncated=len(callers) >= limit,
+            files=[(p, 1, p in test_paths) for p in sorted(touched)],
+            symbols=shown,
+            tests=tests,
+            truncated=len(callers) > limit,
         )
-
-    def _is_test(self, path: str) -> bool:
-        from cartograph.indexer.languages import adapter_for_path
-
-        adapter = adapter_for_path(path)
-        return adapter.is_test_file(path) if adapter else False
 
     # -- overviews -----------------------------------------------------------
 

@@ -247,3 +247,21 @@ def test_every_view_returns_non_empty_markdown(graph: Cartograph) -> None:
     assert views.architecture_md(graph.architecture()).strip()
     assert views.file_summary_md(graph.file_summary("src/app/core.py")).strip()
     assert views.blast_radius_md(graph.blast_radius("src/app/core.py")).strip()
+
+
+def test_suggestions_explain_hidden_dependencies(graph: Cartograph) -> None:
+    by_file = graph.blast_radius("src/app/helpers.py", limit=1)
+    assert "- `tests/test_core.py` · 2 import hops" in views.blast_radius_md(by_file)
+    by_symbol = graph.blast_radius("app.helpers:normalize", limit=1)
+    out = views.blast_radius_md(by_symbol)
+    assert (
+        "- `tests/test_core.py` · 3 call hops · `tests.test_core:test_engine_runs` "
+        "L8 · first hop name-only · path minimum 0.45"
+    ) in out
+
+
+def test_suggested_paths_take_priority_over_evidence(graph: Cartograph) -> None:
+    radius = graph.blast_radius("app.helpers:normalize")
+    out = views.blast_radius_md(radius, budget=50)
+    assert "- `tests/test_core.py`\n" in out
+    assert "first hop" not in out

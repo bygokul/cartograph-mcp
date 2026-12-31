@@ -25,30 +25,38 @@ $ cartograph blast src/cartograph/graph/store.py
 
 ## Blast radius — file `src/cartograph/graph/store.py`
 
-17 dependent file(s), 31 affected symbol(s), 7 test file(s).
+17 dependent file(s), 21 affected symbol(s), 7 test file(s).
 
 **Tests to run first**
-- `tests/test_cli.py`
-- `tests/test_docs.py`
-- `tests/test_incremental.py`
-- `tests/test_mcp.py`
-- `tests/test_resolver.py`
-- `tests/test_traversal.py`
-- `tests/test_views.py`
+- `tests/test_cli.py` · direct import
+- `tests/test_incremental.py` · direct import
+- `tests/test_resolver.py` · direct import
+- `tests/test_mcp.py` · 2 import hops
+- `tests/test_traversal.py` · 2 import hops
+- `tests/test_views.py` · 2 import hops
+- `tests/test_docs.py` · 3 import hops
 
 **Dependent files** (by import distance)
+- `tests/test_cli.py` · d1 · test
+- `tests/test_incremental.py` · d1 · test
+- `tests/test_resolver.py` · d1 · test
 - `src/cartograph/graph/resolver.py` · d1
 - `src/cartograph/indexer/pipeline.py` · d1
 - `src/cartograph/service.py` · d1
-- `src/cartograph/cli.py` · d2
+- `tests/test_mcp.py` · d2 · test
+- `tests/test_traversal.py` · d2 · test
+- `tests/test_views.py` · d2 · test
 …
 ```
 
 Use `cartograph blast src/cartograph/graph/store.py --limit 1` for a short report.
 The limit trims file and symbol details. Cartograph still looks for tests across
 the requested depth and lists up to 25, nearest first. File queries follow
-imports. Symbol queries follow callers. Use the list to choose what to run
-first. Static analysis can miss dependencies, so keep your full CI suite.
+imports. A direct import is one hop. For a symbol, each suggestion shows one
+caller in the test file, its line number and how the first call was resolved.
+The path minimum is the weakest confidence along that route. Among the shortest
+routes, Cartograph prefers the strongest minimum. If space is tight, it shows
+just the paths. Static analysis can miss dependencies, so keep your full CI suite.
 
 ---
 

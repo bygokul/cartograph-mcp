@@ -166,6 +166,20 @@ def _neighbour_lines(neighbours: Sequence[Neighbour]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _test_line(br: BlastRadius, path: str) -> str:
+    line = f"- `{path}`"
+    evidence = br.test_evidence.get(path)
+    if evidence is None:
+        return line
+    if isinstance(evidence, int):
+        return line + (" · direct import" if evidence == 1 else f" · {evidence} import hops")
+    distance = "direct call" if evidence.depth == 1 else f"{evidence.depth} call hops"
+    return (
+        f"{line} · {distance} · `{evidence.caller}` L{evidence.line} "
+        f"· first hop {evidence.reason} · path minimum {evidence.confidence:.2f}"
+    )
+
+
 def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
     buf = TokenBudget(budget)
     buf.add(f"## Blast radius — {br.kind} `{br.target}`")
@@ -181,7 +195,11 @@ def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
         shown = br.tests[:25]
         note = f" (up to {len(shown)} of {len(br.tests)})" if len(shown) < len(br.tests) else ""
         buf.add(f"**Tests to run first**{note}")
-        buf.add_all(f"- `{path}`" for path in shown)
+        lines = [_test_line(br, path) for path in shown]
+        # Prioritize the checklist when the report is too small for explanations.
+        if sum(len(line) + 1 for line in lines) > buf.max_chars - buf.used:
+            lines = [f"- `{path}`" for path in shown]
+        buf.add_all(lines)
     if br.files:
         buf.add()
         relation = "import" if br.kind == "file" else "call"

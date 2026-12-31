@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
-from cartograph.models import PRECISION_FLOOR, Neighbour, ParsedFile, Symbol
+from cartograph.models import PRECISION_FLOOR, Neighbour, ParsedFile, Symbol, TestCall
 
 SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 SCHEMA_VERSION = "2"
@@ -543,15 +543,25 @@ class GraphStore:
 
     def caller_tests(self, symbol: Symbol, *, depth: int, min_confidence: float) -> list[str]:
         """Find test files before the caller display limit can hide them."""
+        return list(self.test_calls(symbol, depth=depth, min_confidence=min_confidence))
+
+    def test_calls(
+        self, symbol: Symbol, *, depth: int, min_confidence: float
+    ) -> dict[str, TestCall]:
+        """Keep one real call site per file, even when several paths reach the target."""
         sql = f"""
-            {self._call_reach("up")}
-            SELECT f.path
-            FROM reach r
-            JOIN symbols s ON s.id = r.id
-            JOIN files f ON f.id = s.file_id
-            WHERE f.is_test AND f.path != :path
-            GROUP BY f.path
-            ORDER BY MIN(r.depth), f.path
+            {self._call_reach("up")}, ranked AS (
+                SELECT f.path, s.qualname, r.line, r.reason, r.depth, r.confidence,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY f.path
+                           ORDER BY r.depth, r.confidence DESC, s.qualname, r.line, r.reason
+                       ) AS choice
+                FROM reach r
+                JOIN symbols s ON s.id = r.id
+                JOIN files f ON f.id = s.file_id
+                WHERE f.is_test AND f.path != :path
+            )
+            SELECT * FROM ranked WHERE choice = 1 ORDER BY depth, path
         """
         rows = self.conn.execute(
             sql,
@@ -562,7 +572,12 @@ class GraphStore:
                 "maxd": max(1, min(depth, 8)),
             },
         )
-        return [row["path"] for row in rows]
+        return {
+            row["path"]: TestCall(
+                row["qualname"], row["line"], row["reason"], row["depth"], row["confidence"]
+            )
+            for row in rows
+        }
 
     def _traverse(
         self, symbol_id: int, depth: int, min_confidence: float, limit: int, *, direction: str

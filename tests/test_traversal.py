@@ -293,3 +293,24 @@ def test_index_not_found_is_explicit(tmp_path: Path) -> None:
 
     with pytest.raises(IndexNotFoundError):
         Cartograph.load(tmp_path / "nope.db")
+
+
+def test_suggestion_evidence_uses_one_reachable_call_site(tmp_path: Path) -> None:
+    (tmp_path / "base.py").write_text("class Repo:\n    def fetch(self): return 1\n")
+    (tmp_path / "test_api.py").write_text(
+        "from base import Repo\n"
+        "def test_a(obj): obj.fetch()\n"
+        "def test_b(obj: Repo): obj.fetch()\n"
+        "def test_c(obj: Repo): obj.fetch()\n"
+    )
+    indexed = index_repo(tmp_path, db_path=tmp_path / "index.db")
+    with Cartograph.load(indexed.db_path) as graph:
+        target = graph.find_symbol("base:Repo.fetch")[0]
+        radius = graph.blast_radius("base:Repo.fetch", limit=1)
+        assert radius.tests == graph.store.caller_tests(target, depth=3, min_confidence=BROAD)
+        assert radius.tests == ["test_api.py"]
+        site = radius.test_evidence["test_api.py"]
+        assert not isinstance(site, int)
+        assert site.caller == "test_api:test_b"
+        assert (site.line, site.reason) == (3, "inferred-type")
+        assert (site.confidence, site.depth) == (0.97, 1)

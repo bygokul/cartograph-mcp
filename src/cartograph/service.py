@@ -7,6 +7,7 @@ cannot drift apart. Methods return structured results; formatting lives in
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Self
@@ -17,7 +18,7 @@ from cartograph.graph.algorithms import (
     strongly_connected_components,
 )
 from cartograph.graph.store import DEFAULT_DB_NAME, GraphStore
-from cartograph.models import PRECISION_FLOOR, Neighbour, Symbol
+from cartograph.models import PRECISION_FLOOR, Neighbour, Symbol, TestCall
 
 #: who_calls/calls default: precision first. An agent *acts* on these answers,
 #: so a plausible-but-wrong caller is worse than a missing one.
@@ -48,6 +49,8 @@ class BlastRadius:
     symbols: list[Neighbour] = field(default_factory=list)
     tests: list[str] = field(default_factory=list)
     truncated: bool = False
+    # File targets supply import distance. Symbol targets supply a specific call site.
+    test_evidence: Mapping[str, int | TestCall] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -226,12 +229,14 @@ class Cartograph:
                     if caller.symbol.path != path
                 )
             symbols = _dedupe_neighbours(symbols)
+            imports = {p: distance for p, distance, is_test in files if is_test}
             return BlastRadius(
                 target=path,
                 kind="file",
                 files=files[:limit],
                 symbols=symbols[:limit],
-                tests=[p for p, _, is_test in files if is_test],
+                tests=list(imports),
+                test_evidence=imports,
                 truncated=len(files) > limit or len(symbols) > limit,
             )
 
@@ -239,8 +244,7 @@ class Cartograph:
         callers = self.store.callers(
             symbol.id, depth=depth, min_confidence=min_confidence, limit=limit + 1
         )
-        tests = self.store.caller_tests(symbol, depth=depth, min_confidence=min_confidence)
-        test_paths = set(tests)
+        tests = self.store.test_calls(symbol, depth=depth, min_confidence=min_confidence)
         shown = callers[:limit]
         # Callers arrive nearest first. Later calls in the same file may be deeper.
         distances: dict[str, int] = {}
@@ -251,9 +255,10 @@ class Cartograph:
         return BlastRadius(
             target=symbol.qualname,
             kind="symbol",
-            files=[(p, distances[p], p in test_paths) for p in paths],
+            files=[(p, distances[p], p in tests) for p in paths],
             symbols=shown,
-            tests=tests,
+            tests=list(tests),
+            test_evidence=tests,
             truncated=len(callers) > limit,
         )
 

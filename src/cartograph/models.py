@@ -123,6 +123,17 @@ class Neighbour:
     reason: str
 
 
+@dataclass(slots=True, frozen=True)
+class TestCall:
+    """A call in a test file and the weakest confidence on its route to the target."""
+
+    caller: str
+    line: int
+    reason: str
+    depth: int
+    confidence: float
+
+
 @dataclass(slots=True)
 class IndexStats:
     files_scanned: int = 0

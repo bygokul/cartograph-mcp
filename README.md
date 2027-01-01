@@ -113,6 +113,21 @@ plus nonignored untracked paths. It does not choose a merge base or fetch for yo
 are treated as separate paths. Keep `.cartograph/` in your Git ignore rules, or
 put the index outside the repository with `--db` on both commands.
 
+For an indirect suggestion, follow the indexed imports from the test back to
+the changed file. For example, after an edit to the graph store, look for
+a chain like this one:
+
+```text
+tests/test_mcp.py:22 -> src/cartograph/indexer/pipeline.py:17 -> src/cartograph/graph/store.py
+```
+
+Here the test imports the pipeline on line 22, and the pipeline imports the
+store on line 17. The report shows one shortest route. Equally close changed
+files are ranked by path. For the chosen file, ties at each hop prefer the
+first imported path in lexical order, then its earliest import line. Both
+the route and line numbers can be stale, even in files outside the diff. An import alone does not establish that a test calls
+the changed symbol.
+
 The report lists every changed path and prioritizes distinct indexed test files
 by the shortest reverse-import distance; a changed test itself comes first.
 `--depth` bounds the import traversal; `--limit` and positional targets are not

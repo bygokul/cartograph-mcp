@@ -11,7 +11,14 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from cartograph.changed import ChangedSinceError, changed_paths, suggest_tests
+from cartograph.changed import (
+    ChangedReport,
+    ChangedSinceError,
+    SuggestedTest,
+    changed_paths,
+    render_report,
+    suggest_tests,
+)
 from cartograph.cli import app
 from cartograph.graph.store import GraphStore
 from cartograph.indexer.pipeline import index_repo
@@ -299,3 +306,53 @@ def test_compares_original_commit_even_with_git_replace(repo: Path) -> None:
     head = commit(repo)
     git(repo, "replace", base, head)
     assert changed_paths(repo, base) == (base, ["lib.py"])
+
+
+def test_indirect_tests_share_one_query_and_show_shortest_indexed_chains(repo: Path) -> None:
+    files = {
+        "core.py": "import arm_a\n",  # Cycle through the changed file.
+        "arm_a.py": "import a_loop\nimport core\n",
+        "arm_b.py": "import core\n",
+        "a_loop.py": "import arm_a\n",  # Sorts first but is never one hop closer.
+        "mid.py": "import a_loop\nimport arm_b\nimport arm_a\nimport arm_a\n",
+        "other.py": "x = 1\n",
+        "mid_other.py": "import other\n",
+        "test_direct.py": "import core\n",
+        "test_one.py": "import mid\n",
+        "test_two.py": "import mid\n",
+        "test_other.py": "import mid_other\n",
+        "test_both.py": "import mid\nimport mid_other\n",
+    }
+    write(repo, files)
+    base = commit(repo)
+    write(repo, {"core.py": "import arm_a\nx = 2\n", "other.py": "x = 2\n"})
+    db = repo.parent / "graph.db"
+    index_repo(repo, db_path=db)
+    counts = []
+    for depth in (1, 3):
+        seen: list[str] = []
+        with Cartograph.load(db) as graph:
+            graph.store.conn.set_trace_callback(seen.append)
+            report = suggest_tests(graph, base, depth=depth)
+            counts.append(len(seen))
+    assert counts[1] == counts[0]  # Extra hops and tests need no extra queries.
+    rest = (("mid.py", 3), ("arm_a.py", 2))
+    assert [(t.path, t.changed_path, t.distance, t.chain) for t in report.tests] == [
+        ("test_direct.py", "core.py", 1, ()),
+        ("test_both.py", "other.py", 2, (("test_both.py", 2), ("mid_other.py", 1))),
+        ("test_other.py", "other.py", 2, (("test_other.py", 1), ("mid_other.py", 1))),
+        ("test_one.py", "core.py", 3, (("test_one.py", 1), *rest)),
+        ("test_two.py", "core.py", 3, (("test_two.py", 1), *rest)),
+    ]
+    assert (
+        "  test_one.py — 3 import hops of core.py\n"
+        "      via indexed imports: test_one.py:1 -> mid.py:3 -> arm_a.py:2 -> core.py\n"
+        "  test_two.py — 3 import hops of core.py\n"
+    ) in render_report(report, depth=3)
+
+
+def test_chain_quotes_unprintable_paths() -> None:
+    test = SuggestedTest("test_x.py", "core\n.py", 2, (("test_x.py", 3), ("mid\x1b.py", 2)))
+    report = ChangedReport(Path("/repo"), "0" * 40, [], [test], {})
+    trail = "test_x.py:3 -> 'mid\\x1b.py':2 -> 'core\\n.py'"
+    assert f"      via indexed imports: {trail}\n" in render_report(report, depth=2)

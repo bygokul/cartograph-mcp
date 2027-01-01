@@ -30,6 +30,7 @@ class SuggestedTest:
     path: str
     changed_path: str
     distance: int
+    chain: tuple[tuple[str, int], ...] = ()  # Indexed (importer, line) for each indirect hop.
 
 
 @dataclass(slots=True)
@@ -232,11 +233,8 @@ def suggest_tests(graph: Cartograph, ref: str, *, depth: int) -> ChangedReport:
             continue
         gap = gaps[path]
 
-        reached = {
-            p: distance
-            for p, distance, is_test in graph.store.dependent_files(path, depth=depth, limit=-1)
-            if is_test
-        }
+        steps = graph.store.import_steps(path, depth=depth)
+        reached = {p: step.distance for p, step in steps.items() if p in test_paths}
         if path in test_paths:
             reached[path] = 0
         n = 0
@@ -248,7 +246,15 @@ def suggest_tests(graph: Cartograph, ref: str, *, depth: int) -> ChangedReport:
             n += 1
             old = tests.get(test)
             if old is None or (distance, path) < (old.distance, old.changed_path):
-                tests[test] = SuggestedTest(test, path, distance)
+                chain: list[tuple[str, int]] = []
+                if distance > 1:
+                    # Every edge reduces the distance by one, even in an import cycle.
+                    current = test
+                    while current != path:
+                        step = steps[current]
+                        chain.append((current, step.line))
+                        current = step.target
+                tests[test] = SuggestedTest(test, path, distance, tuple(chain))
         files.append(ChangedFile(path, n, gap))
 
     return ChangedReport(
@@ -288,6 +294,10 @@ def render_report(report: ChangedReport, *, depth: int) -> str:
             "changed test" if test.distance == 0 else f"{why} of {_display_path(test.changed_path)}"
         )
         lines.append(f"  {_display_path(test.path)} — {evidence}")
+        if test.chain:
+            hops = [f"{_display_path(path)}:{line}" for path, line in test.chain]
+            trail = " -> ".join([*hops, _display_path(test.changed_path)])
+            lines.append(f"      via indexed imports: {trail}")
     lines.extend(["", "Changed paths:"])
     if not report.files:
         lines.append("  No changes found in this Git comparison.")

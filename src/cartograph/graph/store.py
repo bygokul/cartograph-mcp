@@ -32,7 +32,28 @@ _SYMBOL_COLUMNS = """
     s.start_line, s.end_line, s.signature, s.docstring, s.rank
 """
 
+_IMPORT_DISTANCES = """
+    WITH RECURSIVE up(file_id, depth) AS (
+        SELECT id, 0 FROM files WHERE path = :path
+        UNION
+        SELECT i.file_id, up.depth + 1 FROM imports i
+        JOIN up ON i.dst_file_id = up.file_id
+        WHERE up.depth < :maxd
+    ), nearest AS (
+        SELECT file_id, MIN(depth) AS depth FROM up GROUP BY file_id
+    )
+"""
+
 _CALL_KINDS = ("calls", "instantiates")
+
+
+@dataclass(frozen=True, slots=True)
+class ImportStep:
+    """One edge on a shortest import route and the distance remaining before this hop."""
+
+    target: str
+    line: int
+    distance: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -595,26 +616,40 @@ class GraphStore:
         self, path: str, *, depth: int = 3, limit: int = 200
     ) -> list[tuple[str, int, bool]]:
         """Files that transitively import ``path``. Returns (path, depth, is_test)."""
-        depth = max(1, min(depth, 8))
-        sql = """
-            WITH RECURSIVE up(file_id, depth) AS (
-                SELECT i.file_id, 1 FROM imports i
-                JOIN files t ON t.id = i.dst_file_id
-                WHERE t.path = :path
-                UNION
-                SELECT i.file_id, up.depth + 1 FROM imports i
-                JOIN up ON i.dst_file_id = up.file_id
-                WHERE up.depth < :maxd
-            )
-            SELECT f.path, MIN(up.depth) AS depth, f.is_test
-            FROM up JOIN files f ON f.id = up.file_id
-            WHERE f.path != :path
-            GROUP BY f.id
-            ORDER BY depth, f.is_test DESC, f.path
+        sql = (
+            _IMPORT_DISTANCES
+            + """
+            SELECT f.path, n.depth, f.is_test
+            FROM nearest n JOIN files f ON f.id = n.file_id
+            WHERE n.depth > 0
+            ORDER BY n.depth, f.is_test DESC, f.path
             LIMIT :limit
         """
-        rows = self.conn.execute(sql, {"path": path, "maxd": depth, "limit": limit})
+        )
+        rows = self.conn.execute(sql, {"path": path, "maxd": max(1, min(depth, 8)), "limit": limit})
         return [(row["path"], row["depth"], bool(row["is_test"])) for row in rows]
+
+    def import_steps(self, path: str, *, depth: int) -> dict[str, ImportStep]:
+        """One next hop per dependent file, from the same read as its distance."""
+        sql = (
+            _IMPORT_DISTANCES
+            + """
+            SELECT f.path, dst.depth + 1 AS depth, t.path AS target, i.line
+            FROM nearest dst
+            JOIN imports i ON i.dst_file_id = dst.file_id
+            JOIN files f ON f.id = i.file_id
+            JOIN files t ON t.id = dst.file_id
+            WHERE dst.depth < :maxd AND f.path != :path
+            ORDER BY dst.depth, t.path, i.line
+        """
+        )
+        steps: dict[str, ImportStep] = {}
+        for row in self.conn.execute(sql, {"path": path, "maxd": max(1, min(depth, 8))}):
+            # The first edge for each importer has the closest target. Ties prefer
+            # the first target path, then its earliest import line.
+            if row["path"] not in steps:
+                steps[row["path"]] = ImportStep(row["target"], row["line"], row["depth"])
+        return steps
 
     def symbols_in_file(self, path: str, *, limit: int = 200) -> list[Symbol]:
         rows = self.conn.execute(

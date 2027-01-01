@@ -16,6 +16,7 @@ import pytest
 from cartograph.graph.resolver import AMBIGUOUS_CEILING, CONFIDENCE
 from cartograph.graph.store import GraphStore
 from cartograph.indexer.pipeline import index_repo
+from cartograph.service import Cartograph
 
 
 def edges_of(db: Path) -> list[sqlite3.Row]:
@@ -257,6 +258,227 @@ def test_self_call_stays_in_its_class(tmp_path: Path) -> None:
     )
     edge = find(edges_of(db), "A.run", "self.step")
     assert edge["dst"] == "m:A.step", "self.step() must not leak into class B"
+
+
+def test_same_named_python_classes_keep_direct_receivers_local(tmp_path: Path) -> None:
+    # Eight distinct Worker definitions; only the two target method names repeat.
+    # The shortest and the alphabetically earliest module names are decoys.
+    modules = ["b", "cc", "dd", "ee", "ff", "gg", "hh", "longer"]
+    files = {}
+    for i, module in enumerate(modules):
+        files[f"{module}.py"] = (
+            "class Worker:\n"
+            f"    def run_{i}(self): return self.step() + self.class_run_{i}()\n"
+            f"    def step(self): return {i}\n"
+            "    @classmethod\n"
+            f"    def class_run_{i}(cls): return cls.class_step()\n"
+            "    @classmethod\n"
+            f"    def class_step(cls): return {i}\n"
+            f"def entry_{i}(): return Worker.run_{i}(Worker())\n"
+        )
+        files[f"tests/test_worker_{i}.py"] = (
+            f"from {module} import entry_{i}\n"
+            f"def test_worker_{i}(): assert entry_{i}() == {2 * i}\n"
+        )
+    db = build(tmp_path, files)
+    repo = tmp_path / "repo"
+
+    def check_mapping() -> None:
+        rows = edges_of(db)
+        for i, module in enumerate(modules):
+            for source, receiver, target in (
+                (f"run_{i}", "self", "step"),
+                (f"class_run_{i}", "cls", "class_step"),
+            ):
+                edge = find(rows, f"{module}:Worker.{source}", f"{receiver}.{target}")
+                assert edge["dst"] == f"{module}:Worker.{target}"
+                assert edge["reason"] == "receiver-type"
+                assert edge["confidence"] == CONFIDENCE["receiver-type"]
+            # The test -> entry -> run -> step call path crosses file boundaries.
+            with Cartograph.load(db) as graph:
+                radius = graph.blast_radius(f"{module}:Worker.step")
+                assert radius.tests == [f"tests/test_worker_{i}.py"]
+                evidence = radius.test_evidence[radius.tests[0]]
+                assert not isinstance(evidence, int)
+                assert evidence.depth == 3
+
+    check_mapping()
+
+    # A new shorter/earlier namesake cannot redirect calls in untouched files.
+    added = repo / "a.py"
+    added.write_text(
+        "class Worker:\n    def step(self): pass\n    def class_step(cls): pass\n", encoding="utf-8"
+    )
+    index_repo(repo, db_path=db)
+    check_mapping()
+    added.unlink()
+    index_repo(repo, db_path=db)
+    check_mapping()
+
+
+@pytest.mark.parametrize(
+    ("body", "src", "call", "duplicate"),
+    [
+        # Multiple exact owner/target/source rows must not be deduplicated by kind.
+        (
+            "class Worker:\n    def run(self): self.step()\n"
+            "    def step(self): pass\nclass Worker: pass\n",
+            "Worker.run",
+            "self.step",
+            ("Worker", 2),
+        ),
+        (
+            "class Worker:\n    def run(self): self.step()\n"
+            "    def step(self): pass\ndef Worker(): pass\n",
+            "Worker.run",
+            "self.step",
+            ("Worker", 2),
+        ),
+        (
+            "class Worker:\n    def run(self): self.step()\n"
+            "    def run(self): pass\n    def step(self): pass\n",
+            "Worker.run",
+            "self.step",
+            ("Worker.run", 2),
+        ),
+        (
+            "class Worker:\n    def run(self): self.step()\n"
+            "    @property\n    def step(self): pass\n"
+            "    @step.setter\n    def step(self, value): pass\n",
+            "Worker.run",
+            "self.step",
+            ("Worker.step", 2),
+        ),
+        (
+            "from typing import overload\nclass Worker:\n    def run(self): self.step()\n"
+            "    @overload\n    def step(self, value: int): ...\n"
+            "    @overload\n    def step(self, value: str): ...\n"
+            "    def step(self, value): pass\n",
+            "Worker.run",
+            "self.step",
+            ("Worker.step", 3),
+        ),
+        # Only the literal bare receiver qualifies, not an attribute ending in self.
+        (
+            "class Worker:\n    def run(self, node): node.self.step()\n    def step(self): pass\n",
+            "Worker.run",
+            "node.self.step",
+            None,
+        ),
+        # Even when inferred type search falls through, do not change the fallback.
+        (
+            "class Other: pass\nclass Worker:\n    def run(self: Other): self.step()\n"
+            "    def step(self): pass\n",
+            "Worker.run",
+            "self.step",
+            None,
+        ),
+        # Same-named owner with no direct target retains existing lookup behavior.
+        (
+            "class Base:\n    def step(self): pass\n"
+            "class Worker(Base):\n    def run(self): self.step()\n",
+            "Worker.run",
+            "self.step",
+            None,
+        ),
+    ],
+)
+def test_ineligible_self_receiver_keeps_existing_pick(
+    tmp_path: Path, body: str, src: str, call: str, duplicate: tuple[str, int] | None
+) -> None:
+    db = build(
+        tmp_path,
+        {
+            "a.py": "class Worker:\n    def step(self): pass\n",
+            "bb.py": "class Worker:\n    def step(self): pass\n",
+            "longer.py": body,
+        },
+    )
+    if duplicate is not None:
+        local, count = duplicate
+        conn = sqlite3.connect(db)
+        (observed,) = conn.execute(
+            "SELECT COUNT(*) FROM symbols WHERE qualname = ?", (f"longer:{local}",)
+        ).fetchone()
+        conn.close()
+        assert observed == count
+    edge = find(edges_of(db), f"longer:{src}", call)
+    assert edge["reason"] == "receiver-type"
+    assert edge["confidence"] == CONFIDENCE["receiver-type"]
+    assert edge["dst"] == "a:Worker.step"
+
+
+def test_literal_self_receiver_other_scopes_and_languages(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "a.py": "class Worker:\n    def step(self): pass\n",
+            "longer.py": (
+                "class Worker:\n"
+                "    def step(self): pass\n"
+                "    def run(self):\n"
+                "        def inner(): self.step()\n"
+                "    def make(self): return lambda: self.step()\n"
+                "    def subtype(self):\n"
+                "        class Inner(self.step): pass\n"
+                "class Outer:\n"
+                "    class Worker:\n"
+                "        def step(self): pass\n"
+                "        def run(self): self.step()\n"
+            ),
+            "typed_longer.ts": (
+                "class Worker { step() {} run() { const self = this; self.step(); } }"
+            ),
+            "js_longer.js": (
+                "class Worker { step() {} run() { const self = this; self.step(); } }"
+            ),
+        },
+    )
+    rows = edges_of(db)
+    # Captured function has its own indexed scope. Lambdas do not.
+    for source, kind in (
+        ("Worker.run.inner", "calls"),
+        ("Outer.Worker.run", "calls"),
+        ("Worker.subtype.Inner", "inherits"),
+    ):
+        assert sorted(
+            (r["dst"], r["reason"], r["kind"])
+            for r in rows
+            if r["src"] == f"longer:{source}" and r["dst_name"] == "self.step"
+        ) == [
+            ("longer:Outer.Worker.step", "ambiguous", kind),
+            ("longer:Worker.step", "ambiguous", kind),
+        ]
+    lambda_call = find(rows, "longer:Worker.make", "self.step")
+    assert lambda_call["dst"] == "longer:Worker.step"
+    assert lambda_call["reason"] == "receiver-type"
+    # The JS/TS aliases participate in the existing heuristic, not Python's tie-break.
+    for module in ("typed_longer", "js_longer"):
+        edge = find(rows, f"{module}:Worker.run", "self.step")
+        assert edge["dst"] == "a:Worker.step"
+        assert edge["reason"] == "receiver-type"
+
+
+def test_self_receiver_lexical_recursion_and_base_override(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "a.py": "class Worker:\n    def step(self): pass\n",
+            "longer.py": (
+                "class Worker:\n"
+                "    def step(self): return self.step()\n"
+                "    def run(self): return self.step()\n"
+                "class Child(Worker):\n"
+                "    def step(self): return 1\n"
+            ),
+        },
+    )
+    rows = edges_of(db)
+    for source in ("step", "run"):
+        edge = find(rows, f"longer:Worker.{source}", "self.step")
+        assert edge["dst"] == "longer:Worker.step"
+        assert edge["reason"] == "receiver-type"
+    # These are lexical suggestions; (Child()).run() can reach its override.
 
 
 def test_same_module_rule(tmp_path: Path) -> None:

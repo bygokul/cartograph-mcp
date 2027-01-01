@@ -60,6 +60,7 @@ class SymbolRow:
     file_id: int
     module: str
     parent_name: str | None
+    lang: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,7 +341,8 @@ class GraphStore:
 
     def all_symbol_rows(self) -> list[SymbolRow]:
         rows = self.conn.execute(
-            "SELECT s.id, s.name, s.qualname, s.kind, s.file_id, f.module, p.name AS parent_name "
+            "SELECT s.id, s.name, s.qualname, s.kind, s.file_id, f.module, p.name AS parent_name, "
+            "s.lang "
             "FROM symbols s JOIN files f ON f.id = s.file_id "
             "LEFT JOIN symbols p ON p.id = s.parent_id"
         )

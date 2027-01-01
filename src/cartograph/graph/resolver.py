@@ -378,7 +378,10 @@ def _rank_candidates(
             if enclosing:
                 members = by_container.get(enclosing, {}).get(tail, [])
                 if members:
-                    return [_pick(members)], "receiver-type"
+                    lexical = _lexical_self_member(
+                        ref, receiver, enclosing, tail, members, by_file.get(ref.file_id, {})
+                    )
+                    return [lexical or _pick(members)], "receiver-type"
                 owners.append(enclosing)
                 # `self` names the class this code is written in, so unless the
                 # repo has two classes of that name, we know exactly whose
@@ -490,6 +493,52 @@ def _rank_candidates(
 
     # 7. ambiguous: keep several low-confidence edges rather than guessing one
     return _ordered(global_matches), "ambiguous"
+
+
+def _lexical_self_member(
+    ref: RawRef,
+    receiver: str,
+    enclosing: str,
+    tail: str,
+    members: list[SymbolRow],
+    file_symbols: dict[str, list[SymbolRow]],
+) -> SymbolRow | None:
+    """Break a Python self/cls tie by lexical declaration, not runtime binding."""
+    if (
+        len(members) < 2
+        or receiver not in {"self", "cls"}
+        or ref.kind != "calls"
+        or ref.receiver_type is not None
+        or not ref.src_local
+        or "." in enclosing
+    ):
+        return None
+
+    def unique(local: str, kind: str) -> SymbolRow | None:
+        matches = [
+            s
+            for s in file_symbols.get(local.rsplit(".", 1)[-1], [])
+            if s.qualname == f"{s.module}:{local}"
+        ]
+        # Count all declarations before filtering by kind. Repeated definitions
+        # do not identify one lexical owner or method.
+        if len(matches) != 1 or matches[0].kind != kind or matches[0].lang != "python":
+            return None
+        return matches[0]
+
+    owner = unique(enclosing, "class")
+    source = unique(ref.src_local, "method")
+    target = unique(f"{enclosing}.{tail}", "method")
+    if (
+        owner is not None
+        and source is not None
+        and target is not None
+        and source.parent_name == enclosing
+        and target.parent_name == enclosing
+        and target in members
+    ):
+        return target
+    return None
 
 
 def _pick(candidates: list[SymbolRow]) -> SymbolRow:

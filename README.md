@@ -87,6 +87,15 @@ can miss inherited methods, re-exports, imports like `from . import Store` and
 names used as local variables elsewhere in the file. Reassigning a class in
 its defining module can lead to a false match.
 
+For nonfiltered Python calls written as `self.method()` or `cls.method()`,
+a direct member of a top-level class defined once in that file wins over
+namesakes in other files when the caller and target methods are also defined
+once in that file.
+This only breaks ties in the existing receiver heuristic: inferred receivers,
+missing or repeated declarations, nested indexed scopes and other languages
+keep their previous resolution rules. The lexical owner is not proof of
+runtime binding (subclass overrides, rebinding or shadowing can differ).
+
 ### Choose tests for a branch or working-tree change
 
 Index the Git working-tree root, then compare it with a locally available commit:

@@ -87,6 +87,37 @@ can miss inherited methods, re-exports, imports like `from . import Store` and
 names used as local variables elsewhere in the file. Reassigning a class in
 its defining module can lead to a false match.
 
+### Choose tests for a branch or working-tree change
+
+Index the Git working-tree root, then compare it with a locally available commit:
+
+```bash
+cartograph index .
+cartograph blast --changed-since HEAD --depth 3
+# Compare with the common ancestor of HEAD and a local base branch:
+cartograph blast --changed-since "$(git merge-base HEAD main)"
+```
+
+`--changed-since <ref>` compares the **net working tree** with that exact commit
+(using ordinary Git diff semantics for committed, staged and unstaged changes),
+plus nonignored untracked paths. It does not choose a merge base or fetch for you. Rename sides
+are treated as separate paths. Keep `.cartograph/` in your Git ignore rules, or
+put the index outside the repository with `--db` on both commands.
+
+The report lists every changed path and prioritizes distinct indexed test files
+by the shortest reverse-import distance; a changed test itself comes first.
+`--depth` bounds the import traversal; `--limit` and positional targets are not
+used with this mode. The report includes evidence from the **existing index**:
+refresh it to capture new imports. A stale or deleted indexed source can still
+provide useful old-graph evidence, but is flagged as a coverage gap. Compare
+before refreshing if you deleted or renamed modules: refresh removes their old
+import evidence. An unindexed path cannot be analysed. Missing or unsafe test paths are not suggested.
+There is no historical graph and no automatic refresh. Even with no gaps,
+stale dependencies, dynamic calls and implicit test fixtures may be missed. Use suggestions to
+prioritize tests, not to skip full CI. A completed advisory report (including
+one with gaps or no suggestions) exits zero; a failed Git comparison exits one;
+invalid usage or a missing index exits two.
+
 ### Wire it into an agent
 
 Point your MCP client at the executable in this checkout. In the example below,
@@ -367,7 +398,7 @@ Stated plainly, because a code-intelligence tool that oversells its precision is
 - **Inheritance is walked, but not linearised.** Base classes are searched breadth-first, which matches Python's C3 order for single inheritance but can pick a different branch of a diamond than the interpreter would.
 - **Interface dispatch is not modelled.** A call through a Go interface or an abstract base resolves to no single implementation, and is reported as ambiguous or unresolved rather than fanned out over implementers.
 
-Roadmap: fanning interface calls out over their implementers, Rust and Java adapters, optional LSP enrichment for exact resolution where a language server is available, and a `--changed-since <ref>` mode for PR-scoped blast radius.
+Roadmap: fanning interface calls out over their implementers, Rust and Java adapters, and optional LSP enrichment for exact resolution where a language server is available.
 
 ---
 

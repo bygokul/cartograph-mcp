@@ -197,6 +197,12 @@ class GraphStore:
             for row in self.conn.execute("SELECT path, sha256 FROM files")
         }
 
+    def test_paths(self) -> set[str]:
+        """Exact paths classified as tests by the indexer."""
+        return {
+            row["path"] for row in self.conn.execute("SELECT path FROM files WHERE is_test = 1")
+        }
+
     def clear_files(self) -> None:
         """Rebuilds must work even if an interrupted older index lost some FTS rows."""
         self.conn.execute("INSERT INTO symbol_fts(symbol_fts) VALUES ('delete-all')")

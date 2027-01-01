@@ -16,6 +16,7 @@ from rich.console import Console
 from rich.table import Table
 
 from cartograph import __version__, views
+from cartograph.changed import ChangedSinceError, render_report, suggest_tests
 from cartograph.indexer.languages import SUPPORTED_LANGUAGES
 from cartograph.indexer.pipeline import default_db_path, index_repo
 from cartograph.service import BROAD, PRECISE, Cartograph, IndexNotFoundError
@@ -262,14 +263,37 @@ def calls_cmd(
 
 @app.command("blast")
 def blast_cmd(
-    target: Annotated[str, typer.Argument(help="File path or symbol name")],
+    ctx: typer.Context,
+    target: Annotated[str | None, typer.Argument(help="File path or symbol name")] = None,
     depth: Annotated[int, typer.Option("--depth", "-d", min=1, max=6)] = 3,
     limit: Annotated[
-        int, typer.Option("--limit", "-n", min=1, help="File and symbol details per section")
+        int,
+        typer.Option(
+            "--limit", "-n", min=1, help="File and symbol details per section (single target only)"
+        ),
     ] = 60,
     db: DbOption = None,
+    changed_since: Annotated[
+        str | None,
+        typer.Option("--changed-since", help="Suggest tests for the working tree vs a Git commit"),
+    ] = None,
 ) -> None:
     """Impact analysis: what a change here could break, and which tests to run."""
+    if (target is None) == (changed_since is None):
+        raise typer.BadParameter("provide either one target or --changed-since <ref>")
+    if changed_since is not None:
+        source = ctx.get_parameter_source("limit")
+        if source is not None and source.name == "COMMANDLINE":
+            raise typer.BadParameter("--limit is only supported for a single target")
+        with _load(db) as graph:
+            try:
+                report = suggest_tests(graph, changed_since, depth=depth)
+            except ChangedSinceError as exc:
+                err.print(str(exc), markup=False, emoji=False)
+                raise typer.Exit(code=1) from exc
+        console.print(render_report(report, depth=depth), markup=False, emoji=False, soft_wrap=True)
+        return
+    assert target is not None
     with _load(db) as graph:
         try:
             radius = graph.blast_radius(target, depth=depth, min_confidence=BROAD, limit=limit)

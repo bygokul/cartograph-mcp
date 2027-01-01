@@ -56,6 +56,15 @@ def _resolve(graph: Cartograph, selector: str) -> None:
         )
 
 
+def _warn_index_failures(failures: tuple[tuple[str, str], ...]) -> None:
+    if failures:
+        err.print(f"[yellow]{len(failures)} file(s) could not be indexed:[/yellow]")
+        for failed_path, reason in failures[:10]:
+            err.print(f"  {failed_path} — {reason}", markup=False, emoji=False)
+        if len(failures) > 10:
+            err.print(f"  [dim]… and {len(failures) - 10} more[/dim]")
+
+
 @app.command()
 def index(
     path: Annotated[Path, typer.Argument(help="Repository root to index")] = Path(),
@@ -139,12 +148,7 @@ def index(
             )
         )
 
-    if result.failures:
-        err.print(f"[yellow]{len(result.failures)} file(s) could not be indexed:[/yellow]")
-        for failed_path, reason in result.failures[:10]:
-            err.print(f"  {failed_path} — {reason}", markup=False, emoji=False)
-        if len(result.failures) > 10:
-            err.print(f"  [dim]… and {len(result.failures) - 10} more[/dim]")
+    _warn_index_failures(result.failures)
 
 
 @app.command("find")
@@ -357,7 +361,8 @@ def serve_cmd(
     db_path = db or default_db_path(root)
     if auto_index and not db_path.exists():
         err.print(f"[dim]no index at {db_path}; indexing {root}…[/dim]")
-        index_repo(root, db_path=db_path)
+        result = index_repo(root, db_path=db_path)
+        _warn_index_failures(result.failures)
     os.environ["CARTOGRAPH_DB"] = str(db_path)
     os.environ["CARTOGRAPH_ROOT"] = str(root)
 

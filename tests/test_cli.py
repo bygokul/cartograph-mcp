@@ -236,3 +236,77 @@ def test_index_reports_unreadable_path_literally(tmp_path: Path) -> None:
         result = runner.invoke(app, ["index", str(tmp_path), "-q"])
     assert result.exit_code == 0, result.output
     assert "[red].py — read: [blue] :cat:" in result.stderr
+
+
+def test_serve_auto_index_reports_failures_before_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from cartograph.mcp_server import server
+
+    tmp_path = tmp_path.resolve()
+    (tmp_path / "ok.py").write_text("def ok():\n    return 1\n")
+    names = {f"bad[blue]{i:02d}.py" for i in range(11)}
+    for name in names:
+        (tmp_path / name).touch()
+    original = Path.read_bytes
+
+    def read_bytes(path: Path) -> bytes:
+        if path.parent == tmp_path and path.name in names:
+            raise PermissionError("[blue] :cat:")
+        return original(path)
+
+    def serve_main() -> None:
+        print("server started", file=sys.stderr)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    monkeypatch.setattr(server, "main", serve_main)
+    # Record both variables so monkeypatch restores them after serve overwrites them.
+    monkeypatch.setenv("CARTOGRAPH_DB", "")
+    monkeypatch.setenv("CARTOGRAPH_ROOT", "")
+
+    result = runner.invoke(app, ["serve", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert "11 file(s) could not be indexed:" in result.stderr
+    details = [
+        line.strip()
+        for line in result.stderr.splitlines()
+        if line.endswith(" — read: [blue] :cat:")
+    ]
+    assert len(details) == len(set(details)) == 10
+    assert {line.split(" — ")[0] for line in details} <= names
+    assert result.stderr.index("… and 1 more") < result.stderr.index("server started")
+
+    # The existing database and --no-auto-index must not reindex.
+    def unexpected_index(*args: object, **kwargs: object) -> None:
+        pytest.fail("unexpected auto-index")
+
+    monkeypatch.setattr("cartograph.cli.index_repo", unexpected_index)
+    for args in ([], ["--no-auto-index", "--db", str(tmp_path / "other.db")]):
+        result = runner.invoke(app, ["serve", str(tmp_path), *args])
+        assert result.exit_code == 0, result.output
+        assert result.stdout == ""
+        assert result.stderr.strip() == "server started"
+
+
+def test_serve_clean_auto_index_has_no_failure_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from cartograph.mcp_server import server
+
+    (tmp_path / "ok.py").write_text("def ok():\n    return 1\n")
+    serve_main = Mock()
+    monkeypatch.setattr(server, "main", serve_main)
+    # Record both variables so monkeypatch restores them after serve overwrites them.
+    monkeypatch.setenv("CARTOGRAPH_DB", "")
+    monkeypatch.setenv("CARTOGRAPH_ROOT", "")
+    result = runner.invoke(app, ["serve", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == ""
+    assert "could not be indexed" not in result.stderr
+    assert (tmp_path / ".cartograph" / "cartograph.db").is_file()
+    serve_main.assert_called_once_with()

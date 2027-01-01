@@ -28,7 +28,7 @@ class IndexResult:
     stats: IndexStats
     resolution: resolver.ResolutionReport
     db_path: Path
-    #: (path, reason) for files that could not be parsed. Always surfaced to the
+    #: (path, reason) for files that could not be read or parsed. Always surfaced to the
     #: caller -- a quietly skipped file is an invisible hole in the graph.
     failures: tuple[tuple[str, str], ...] = ()
 
@@ -66,9 +66,7 @@ def index_repo(
         todo: list[tuple[Path, str]] = []
         for path, rel in zip(paths, rel_paths, strict=True):
             digest = _sha256(path)
-            if digest is None:
-                continue
-            if known.get(rel) == digest:
+            if digest is not None and known.get(rel) == digest:
                 stats.files_skipped += 1
                 continue
             todo.append((path, rel))

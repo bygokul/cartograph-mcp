@@ -231,6 +231,21 @@ def test_force_recovers_when_only_search_entries_were_deleted(tmp_path: Path) ->
         assert [sym.name for sym in store.search("marker")] == ["marker"]
 
 
+def test_unreadable_file_is_reported_and_retried(tmp_path: Path) -> None:
+    (tmp_path / "target.py").write_text("def leaf(): pass\n")
+    db = index_repo(tmp_path).db_path
+    assert "target:leaf" in qualnames(db)
+
+    with patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
+        for _ in range(2):  # Previously indexed, then absent from the index.
+            result = index_repo(tmp_path)
+            assert result.failures == (("target.py", "read: denied"),)
+            assert "target:leaf" not in qualnames(db)
+
+    assert index_repo(tmp_path).stats.files_indexed == 1
+    assert "target:leaf" in qualnames(db)
+
+
 def test_failed_reparse_still_resolves_callers(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()

@@ -226,3 +226,13 @@ def test_schema_is_not_recreated_on_reopen(scratch_repo: Path, tmp_path: Path) -
     assert version is not None
     with GraphStore.open(dbp, create=False) as store:
         assert store.get_meta("schema_version") == version[0]
+
+
+def test_index_reports_unreadable_path_literally(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    (tmp_path / "[red].py").touch()
+    with patch.object(Path, "read_bytes", side_effect=PermissionError("[blue] :cat:")):
+        result = runner.invoke(app, ["index", str(tmp_path), "-q"])
+    assert result.exit_code == 0, result.output
+    assert "[red].py — read: [blue] :cat:" in result.stderr

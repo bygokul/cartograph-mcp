@@ -140,9 +140,9 @@ def index(
         )
 
     if result.failures:
-        err.print(f"[yellow]{len(result.failures)} file(s) failed to parse:[/yellow]")
+        err.print(f"[yellow]{len(result.failures)} file(s) could not be indexed:[/yellow]")
         for failed_path, reason in result.failures[:10]:
-            err.print(f"  [dim]{failed_path}[/dim] — {reason}")
+            err.print(f"  {failed_path} — {reason}", markup=False, emoji=False)
         if len(result.failures) > 10:
             err.print(f"  [dim]… and {len(result.failures) - 10} more[/dim]")
 

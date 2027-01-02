@@ -790,6 +790,156 @@ def test_inferred_third_party_receiver_is_external_not_unresolved(tmp_path: Path
     assert find(edges_of(db), "Store.run", "self.conn.execute")["reason"] == "external"
 
 
+@pytest.mark.parametrize(
+    ("imports", "annotation"),
+    [
+        ("import sqlite3", "sqlite3.Connection"),
+        ("import sqlite3 as sql", "sql.Connection"),
+        ("from sqlite3 import Connection", "Connection"),
+        ("from sqlite3 import Connection as Conn", "Conn"),
+        ("import vendor.db as vendor_db", "vendor_db.Connection"),
+    ],
+)
+def test_external_python_type_does_not_match_repository_decoy(
+    tmp_path: Path, imports: str, annotation: str
+) -> None:
+    decoy = annotation.rsplit(".", 1)[-1]
+    db = build(
+        tmp_path,
+        {
+            "local.py": f"class {decoy}:\n    def execute(self): pass\n",
+            "caller.py": f"{imports}\n\ndef go(conn: {annotation}):\n    conn.execute()\n",
+        },
+    )
+    edge = find(edges_of(db), "go", "conn.execute")
+    assert (edge["dst"], edge["reason"], edge["confidence"]) == (None, "external", 0.0)
+
+
+def test_external_receiver_in_same_named_wrapper_is_not_a_self_call(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "wrapper.py": (
+                "import sqlite3\n\nclass Connection:\n"
+                "    def __init__(self, raw: sqlite3.Connection):\n"
+                "        self.raw = raw\n"
+                "    def execute(self):\n        self.raw.execute()\n"
+            )
+        },
+    )
+    edge = find(edges_of(db), "Connection.execute", "self.raw.execute")
+    assert (edge["dst"], edge["reason"], edge["confidence"]) == (None, "external", 0.0)
+
+
+@pytest.mark.parametrize(
+    "imports",
+    [
+        "from Connection import unrelated",
+        "import Connection as unrelated",
+        "from sqlite3 import Connection\nfrom local import Connection",
+        "from local import Connection\nfrom sqlite3 import Connection",
+        "from .missing import Connection",
+        "from sqlite3 import Connection\nfrom .missing import Connection",
+        "from .missing import Connection\nfrom sqlite3 import Connection",
+    ],
+)
+def test_uncertain_external_python_type_keeps_existing_member_heuristic(
+    tmp_path: Path, imports: str
+) -> None:
+    db = build(
+        tmp_path,
+        {
+            "local.py": "class Connection:\n    def execute(self): pass\n",
+            "caller.py": f"{imports}\n\ndef go(conn: Connection):\n    conn.execute()\n",
+        },
+    )
+    edge = find(edges_of(db), "go", "conn.execute")
+    assert edge["dst"] == "local:Connection.execute"
+    assert edge["reason"] == "inferred-type"
+
+
+def test_external_import_shadowed_by_local_class_is_not_forced_external(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "caller.py": (
+                "from sqlite3 import Connection\n\nclass Connection:\n"
+                "    def execute(self): pass\n\ndef go(conn: Connection):\n    conn.execute()\n"
+            )
+        },
+    )
+    edge = find(edges_of(db), "go", "conn.execute")
+    assert edge["dst"] == "caller:Connection.execute"
+    assert edge["reason"] == "inferred-type"
+
+
+def test_dotted_import_tail_does_not_prove_python_binding(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "local.py": "class Connection:\n    def execute(self): pass\n",
+            "caller.py": (
+                "import vendor.Connection\n\ndef outer(Connection):\n"
+                "    def go(conn: Connection):\n        conn.execute()\n"
+            ),
+        },
+    )
+    edge = find(edges_of(db), "go", "conn.execute")
+    assert edge["dst"] == "local:Connection.execute"
+    assert edge["reason"] == "inferred-type"
+
+
+@pytest.mark.parametrize(
+    "imports",
+    ["import sqlite3 as pkg\nimport pkg.internal", "import pkg.internal\nimport sqlite3 as pkg"],
+)
+def test_dotted_module_may_replace_external_alias(tmp_path: Path, imports: str) -> None:
+    db = build(
+        tmp_path,
+        {
+            "pkg/__init__.py": "",
+            "pkg/internal.py": "class Connection:\n    def execute(self): pass\n",
+            "caller.py": (
+                f"{imports}\n\ndef go(conn: pkg.internal.Connection):\n    conn.execute()\n"
+            ),
+        },
+    )
+    edge = find(edges_of(db), "go", "conn.execute")
+    assert edge["dst"] == "pkg.internal:Connection.execute"
+    assert edge["reason"] == "inferred-type"
+
+
+def test_wildcard_import_may_shadow_external_python_binding(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "local.py": "class Connection:\n    def execute(self): pass\n",
+            "caller.py": (
+                "from sqlite3 import Connection\nfrom local import *\n"
+                "\ndef go(conn: Connection):\n    conn.execute()\n"
+            ),
+        },
+    )
+    edge = find(edges_of(db), "go", "conn.execute")
+    assert edge["dst"] == "local:Connection.execute"
+    assert edge["reason"] == "inferred-type"
+
+
+def test_external_python_binding_rule_does_not_change_go_inference(tmp_path: Path) -> None:
+    db = build(
+        tmp_path,
+        {
+            "local.go": "package p\ntype Connection struct{}\nfunc (c *Connection) Execute() {}\n",
+            "caller.go": (
+                'package p\nimport "vendor/db"\nfunc goer(c *db.Connection) { c.Execute() }\n'
+            ),
+        },
+    )
+    edge = find(edges_of(db), "goer", "c.Execute")
+    assert edge["dst"] == ".:Connection.Execute"
+    assert edge["reason"] == "inferred-type"
+
+
 def test_an_untyped_receiver_is_still_refused(tmp_path: Path) -> None:
     """Inference must not lower the bar for calls it could not type."""
     db = build(

@@ -163,9 +163,25 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
     # file_id -> {names known to come from outside the repo}
     external_names: dict[int, set[str]] = defaultdict(set)
     conflicts: set[tuple[int, str]] = set()
+    external_bindings: set[tuple[int, str]] = set()
+    uncertain_bindings: set[tuple[int, str]] = set()
+    # Python wildcard imports can overwrite an otherwise explicit binding.
+    python_files = {s.file_id for s in symbols if s.lang == "python"} - {
+        imp.file_id for imp in imports if imp.symbol is None and imp.alias is None
+    }
     for imp in imports:
         key = imp.alias or imp.symbol
         if key:
+            binding = (imp.file_id, key)
+            # Plain `import a.b` and `import a.b as b` are stored identically,
+            # but bind different names. Either name may conflict with an alias.
+            if (
+                imp.file_id in python_files
+                and not imp.symbol
+                and "." in imp.module
+                and key == imp.module.rsplit(".", 1)[-1]
+            ):
+                uncertain_bindings.update((binding, (imp.file_id, imp.module.split(".", 1)[0])))
             target = (imp.dst_file_id, imp.symbol)
             if aliases[imp.file_id].get(key, target) != target or key in by_file[imp.file_id]:
                 conflicts.add((imp.file_id, key))
@@ -185,6 +201,15 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
                 external_names[imp.file_id].add(key)
                 # `import a.b.c` binds the root name too.
                 external_names[imp.file_id].add(imp.module.split(".", 1)[0].split("/", 1)[0])
+                # An unresolved relative import may still be local.
+                if imp.file_id in python_files:
+                    if imp.module.startswith("."):
+                        uncertain_bindings.add(binding)
+                    else:
+                        external_bindings.add(binding)
+    # Unmapped imports can share the same (None, symbol) alias tuple. A
+    # relative or ambiguous dotted row must veto an explicit candidate too.
+    external_bindings.difference_update(conflicts, uncertain_bindings)
 
     # Container name -> the names it inherits from, straight out of the
     # `inherits` references the extractor already stages. As with by_container,
@@ -262,6 +287,7 @@ def resolve_references(store: GraphStore) -> ResolutionReport:
                 aliases=aliases,
                 bases_of=bases_of,
                 external_names=external_names,
+                external_bindings=external_bindings,
                 prefer_kinds=prefer,
                 symbol_module=module_by_file.get(ref.file_id),
             )
@@ -330,6 +356,7 @@ def _rank_candidates(
     aliases: dict[int, dict[str, tuple[int | None, str | None]]],
     bases_of: dict[str, list[tuple[str, bool]]],
     external_names: dict[int, set[str]],
+    external_bindings: set[tuple[int, str]],
     prefer_kinds: frozenset[str] | None,
     symbol_module: str | None,
 ) -> tuple[list[SymbolRow], str]:
@@ -347,6 +374,10 @@ def _rank_candidates(
     pinned: list[str] = []
     if ref.receiver_type:
         receiver_root = ref.receiver_type.split(".", 1)[0]
+        # An explicit external Python binding must not match an unrelated
+        # repository container solely because their type names have the same tail.
+        if (ref.file_id, receiver_root) in external_bindings:
+            return [], "external"
         owner = ref.receiver_type.rsplit(".", 1)[-1]
         members = by_container.get(owner, {}).get(tail, [])
         if members:

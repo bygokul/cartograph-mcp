@@ -241,6 +241,19 @@ Bindings are scoped the same way definitions are, so a value assigned in `__init
 
 **What it deliberately does not do** is return-type propagation, generics, control-flow merging, or anything cross-module. Those need a real type checker. The rule the [tests](tests/test_bindings.py) defend is that inference must be *right or absent*: a wrong inferred type produces a confident edge pointing at the wrong function, and an agent will act on it — strictly worse than the honest `unresolved` the tool produced before inference existed. So a variable reassigned to a second type keeps its first binding, a genuine union (`Foo | Bar`) binds nothing, and a type expression that is not a plain identifier is dropped rather than mangled.
 
+For inferred Python receivers, an explicit import not mapped to an indexed file
+can take precedence over a same-named repository class (for example
+`sqlite3.Connection` versus a local `Connection`). This is a file-level import
+heuristic, not lexical binding analysis: imports shadowed by local variables,
+re-exports, and packages outside the indexed tree can still be misclassified.
+The extra check is off for files with wildcard imports and for names with
+conflicting bindings or unresolved relative imports. Plain dotted imports
+and aliases equal to their last component (such as `import torch.nn as nn`,
+stored the same way as `import torch.nn`) veto both the first and last names,
+even alongside `import torch`. Class-qualified calls without an inferred
+receiver and other languages keep their previous rules. Refresh an existing
+index with `--force` after upgrading.
+
 This is also why Go gains the most per line of query: `func (s *Store) Run()` names its receiver's type outright, and that same declaration is what finally lets Cartograph attach a Go method to the struct that owns it — without it, `Store.Run` and `Cache.Run` are both just `Run` forever.
 
 ### 3. Locality is not evidence about ownership

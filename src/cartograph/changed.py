@@ -7,7 +7,7 @@ import os
 import re
 import stat
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from cartograph.indexer.walker import MAX_FILE_BYTES
@@ -30,7 +30,7 @@ class SuggestedTest:
     path: str
     changed_path: str
     distance: int
-    chain: tuple[tuple[str, int], ...] = ()  # Indexed (importer, line) for each indirect hop.
+    chain: tuple[tuple[str, int], ...] = ()  # Indexed (importer, line) for each import hop.
 
 
 @dataclass(slots=True)
@@ -40,6 +40,7 @@ class ChangedReport:
     files: list[ChangedFile]
     tests: list[SuggestedTest]
     unavailable_tests: dict[str, str]
+    importer_gaps: dict[str, str] = field(default_factory=dict)
 
 
 _GIT_OVERRIDES = frozenset(
@@ -247,15 +248,30 @@ def suggest_tests(graph: Cartograph, ref: str, *, depth: int) -> ChangedReport:
             old = tests.get(test)
             if old is None or (distance, path) < (old.distance, old.changed_path):
                 chain: list[tuple[str, int]] = []
-                if distance > 1:
-                    # Every edge reduces the distance by one, even in an import cycle.
-                    current = test
-                    while current != path:
-                        step = steps[current]
-                        chain.append((current, step.line))
-                        current = step.target
+                # Every edge reduces the distance by one, even in an import cycle.
+                current = test
+                while current != path:
+                    step = steps[current]
+                    chain.append((current, step.line))
+                    current = step.target
                 tests[test] = SuggestedTest(test, path, distance, tuple(chain))
         files.append(ChangedFile(path, n, gap))
+
+    # Only inspect the importers on the winning displayed routes. Changed
+    # paths already had their hashes checked; do not reread or scan the graph.
+    importer_gaps: dict[str, str] = {}
+    shown = {importer for test in tests.values() for importer, _ in test.chain}
+    for importer in sorted(shown.difference(paths)):
+        expected = hashes.get(importer)
+        if expected is None:
+            # A concurrent reindex may have added an importer after the hash read.
+            importer_gaps[importer] = "index changed during report (rerun)"
+            continue
+        candidate, gap = check(importer)
+        if candidate is not None:
+            _, gap = _hash_gap(candidate, expected)
+        if gap is not None:
+            importer_gaps[importer] = gap
 
     return ChangedReport(
         root,
@@ -263,6 +279,7 @@ def suggest_tests(graph: Cartograph, ref: str, *, depth: int) -> ChangedReport:
         files,
         sorted(tests.values(), key=lambda t: (t.distance, t.path)),
         unavailable_tests,
+        importer_gaps,
     )
 
 
@@ -280,7 +297,7 @@ def render_report(report: ChangedReport, *, depth: int) -> str:
         f"within {depth} import hop(s).",
     ]
     gaps = sum(file.gap is not None for file in report.files)
-    if gaps or report.unavailable_tests:
+    if gaps or report.unavailable_tests or report.importer_gaps:
         lines.append(
             "Warning: coverage gaps, listed by path below. Reindexing captures edited "
             "and new supported files but removes old evidence for deleted or renamed paths."
@@ -311,6 +328,12 @@ def render_report(report: ChangedReport, *, depth: int) -> str:
         )
         suffix = f"; {file.gap}" if file.gap and file.tests is not None else ""
         lines.append(f"  {_display_path(file.path)} — {outcome}{suffix}")
+    if report.importer_gaps:
+        lines.extend(["", "Indexed import evidence gaps (outside changed paths):"])
+        lines.extend(
+            f"  {_display_path(path)} — {reason}"
+            for path, reason in sorted(report.importer_gaps.items())
+        )
     if report.unavailable_tests:
         lines.extend(["", "Unavailable tests (not suggested):"])
         lines.extend(
@@ -321,6 +344,8 @@ def render_report(report: ChangedReport, *, depth: int) -> str:
         [
             "",
             "Uses the indexed import graph, not a historical or refreshed graph. "
+            "Freshness checks cover only changed indexed paths and displayed importers; "
+            "matching hashes do not prove current import resolution. "
             "Stale dependencies, dynamic calls and implicit test fixtures may be missed. "
             "Run the full CI suite.",
         ]

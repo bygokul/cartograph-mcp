@@ -223,7 +223,7 @@ def test_does_not_read_symlink_or_suggest_unsafe_test(
     monkeypatch.setattr(changed, "_hash_gap", hash_gap)
     with Cartograph.load(db) as graph:
         report = suggest_tests(graph, base, depth=1)
-    assert checked == [repo / "lib.py"]
+    assert checked == [repo / "lib.py", repo / "test_ok.py"]
     assert [t.path for t in report.tests] == ["test_ok.py"]
     assert report.unavailable_tests == {"test_link.py": "unsafe path (symlink)"}
     assert {f.path: f.tests for f in report.files} == {"lib.py": 1, "test_link.py": 0}
@@ -338,7 +338,7 @@ def test_indirect_tests_share_one_query_and_show_shortest_indexed_chains(repo: P
     assert counts[1] == counts[0]  # Extra hops and tests need no extra queries.
     rest = (("mid.py", 3), ("arm_a.py", 2))
     assert [(t.path, t.changed_path, t.distance, t.chain) for t in report.tests] == [
-        ("test_direct.py", "core.py", 1, ()),
+        ("test_direct.py", "core.py", 1, (("test_direct.py", 1),)),
         ("test_both.py", "other.py", 2, (("test_both.py", 2), ("mid_other.py", 1))),
         ("test_other.py", "other.py", 2, (("test_other.py", 1), ("mid_other.py", 1))),
         ("test_one.py", "core.py", 3, (("test_one.py", 1), *rest)),
@@ -351,8 +351,142 @@ def test_indirect_tests_share_one_query_and_show_shortest_indexed_chains(repo: P
     ) in render_report(report, depth=3)
 
 
+def test_displayed_importers_outside_diff_can_be_stale(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cartograph import changed
+
+    write(
+        repo,
+        {
+            "alpha.py": "x = 1\n",
+            "zeta.py": "x = 1\n",
+            "spare.py": "x = 1\n",
+            "via.py": "import spare\n",
+            "test_direct.py": "import zeta\nimport alpha\nimport alpha\n",
+            "test_via.py": "import via\n",
+            "test_second.py": "import via\n",
+        },
+    )
+    base = commit(repo)
+    write(
+        repo,
+        {
+            "alpha.py": "x = 2\n",
+            "zeta.py": "x = 2\n",
+            "via.py": "# stale route\nimport alpha\n",
+            "test_direct.py": "# shifted line\nimport zeta\nimport alpha\nimport alpha\n",
+        },
+    )
+    db = repo.parent / "graph.db"
+    index_repo(repo, db_path=db)
+    git(repo, "restore", "via.py", "test_direct.py")
+    checked: list[Path] = []
+    original = changed._hash_gap
+
+    def hash_gap(path: Path, expected: str) -> tuple[bool, str | None]:
+        checked.append(path)
+        return original(path, expected)
+
+    monkeypatch.setattr(changed, "_hash_gap", hash_gap)
+    with Cartograph.load(db) as graph:
+        report = suggest_tests(graph, base, depth=2)
+    assert {f.path for f in report.files} == {"alpha.py", "zeta.py"}
+    assert report.tests[0].chain == (("test_direct.py", 3),)
+    assert {t.path for t in report.tests} == {"test_direct.py", "test_via.py", "test_second.py"}
+    assert report.importer_gaps == dict.fromkeys(
+        ("test_direct.py", "via.py"), "stale index (file has changed)"
+    )
+    assert len(checked) == len(set(checked)) == 6  # shared bridge read once
+    rendered = render_report(report, depth=2)
+    assert "Warning: coverage gaps" in rendered
+    assert "test_direct.py:3 -> alpha.py" in rendered
+    assert "Indexed import evidence gaps (outside changed paths):" in rendered
+    assert "via.py — stale index (file has changed)" in rendered
+
+    index_repo(repo, db_path=db)
+    with Cartograph.load(db) as graph:
+        refreshed = suggest_tests(graph, base, depth=2)
+    assert [t.path for t in refreshed.tests] == ["test_direct.py"]
+    assert refreshed.tests[0].chain == (("test_direct.py", 2),)
+    assert not refreshed.importer_gaps
+    assert "Warning: coverage gaps" not in render_report(refreshed, depth=2)
+
+
+def test_unreadable_displayed_test_outside_diff_keeps_advisory_suggestion(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cartograph import changed
+
+    write(repo, {"core.py": "x = 1\n", "test_core.py": "import core\n"})
+    base = commit(repo)
+    write(repo, {"core.py": "x = 2\n"})
+    db = repo.parent / "graph.db"
+    index_repo(repo, db_path=db)
+    original = changed._hash_gap
+
+    def hash_gap(path: Path, expected: str) -> tuple[bool, str | None]:
+        if path.name == "test_core.py":
+            return False, "file could not be read safely"
+        return original(path, expected)
+
+    monkeypatch.setattr(changed, "_hash_gap", hash_gap)
+    with Cartograph.load(db) as graph:
+        report = suggest_tests(graph, base, depth=1)
+    assert report.files[0].tests == 1
+    assert [t.path for t in report.tests] == ["test_core.py"]
+    assert report.importer_gaps == {"test_core.py": "file could not be read safely"}
+    assert not report.unavailable_tests
+
+
+def test_importer_added_after_hash_snapshot_reports_gap(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(
+        repo,
+        {"core.py": "x = 1\n", "bridge.py": "import core\n", "test_core.py": "import bridge\n"},
+    )
+    base = commit(repo)
+    write(repo, {"core.py": "x = 2\n"})
+    db = repo.parent / "graph.db"
+    index_repo(repo, db_path=db)
+    original = GraphStore.file_hashes
+
+    def earlier_hashes(store: GraphStore) -> dict[str, str]:
+        return {p: h for p, h in original(store).items() if p != "bridge.py"}
+
+    monkeypatch.setattr(GraphStore, "file_hashes", earlier_hashes)
+    with Cartograph.load(db) as graph:
+        report = suggest_tests(graph, base, depth=2)
+    assert [t.path for t in report.tests] == ["test_core.py"]
+    assert report.importer_gaps == {"bridge.py": "index changed during report (rerun)"}
+
+
+def test_missing_displayed_bridge_outside_diff_reports_gap(repo: Path) -> None:
+    write(repo, {"core.py": "x = 1\n", "test_core.py": "import bridge\n"})
+    base = commit(repo)
+    write(repo, {"core.py": "x = 2\n", "bridge.py": "import core\n"})
+    db = repo.parent / "graph.db"
+    index_repo(repo, db_path=db)
+    (repo / "bridge.py").unlink()
+    with Cartograph.load(db) as graph:
+        report = suggest_tests(graph, base, depth=2)
+    assert [f.path for f in report.files] == ["core.py"]
+    assert [t.path for t in report.tests] == ["test_core.py"]
+    assert report.importer_gaps == {"bridge.py": "deleted or missing from working tree"}
+    result = CliRunner().invoke(
+        app, ["blast", "--changed-since", base, "--db", str(db), "--depth", "2"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Indexed import evidence gaps (outside changed paths):" in result.stdout
+    assert "bridge.py — deleted or missing from working tree" in result.stdout
+
+
 def test_chain_quotes_unprintable_paths() -> None:
     test = SuggestedTest("test_x.py", "core\n.py", 2, (("test_x.py", 3), ("mid\x1b.py", 2)))
-    report = ChangedReport(Path("/repo"), "0" * 40, [], [test], {})
+    report = ChangedReport(Path("/repo"), "0" * 40, [], [test], {}, {"mid\x1b.py": "stale index"})
     trail = "test_x.py:3 -> 'mid\\x1b.py':2 -> 'core\\n.py'"
-    assert f"      via indexed imports: {trail}\n" in render_report(report, depth=2)
+    rendered = render_report(report, depth=2)
+    assert f"      via indexed imports: {trail}\n" in rendered
+    assert "mid\\x1b.py' — stale index" in rendered
+    assert "\x1b" not in rendered

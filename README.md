@@ -118,7 +118,7 @@ plus nonignored untracked paths. It does not choose a merge base or fetch for yo
 are treated as separate paths. Keep `.cartograph/` in your Git ignore rules, or
 put the index outside the repository with `--db` on both commands.
 
-For an indirect suggestion, follow the indexed imports from the test back to
+For a direct or indirect suggestion, follow the indexed imports from the test back to
 the changed file. For example, after an edit to the graph store, look for
 a chain like this one:
 
@@ -130,7 +130,11 @@ Here the test imports the pipeline on line 22, and the pipeline imports the
 store on line 17. The report shows one shortest route. Equally close changed
 files are ranked by path. For the chosen file, ties at each hop prefer the
 first imported path in lexical order, then its earliest import line. An import alone
-does not establish that a test calls the changed symbol.
+does not establish that a test calls the changed symbol. The report checks the
+indexed hashes of displayed importers outside the changed paths and lists any gaps.
+A gap is a warning about the evidence, not a reason to discard the
+suggestion. Matching hashes do not prove imports still resolve to the same
+paths; routes not displayed and missing edges are not checked.
 
 The report lists every changed path and ranks distinct indexed test files by
 reverse-import distance. A changed test comes first. Use `--depth` to bound

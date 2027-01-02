@@ -703,8 +703,9 @@ class GraphStore:
 
     def match_files(self, pattern: str, *, limit: int = 20) -> list[str]:
         rows = self.conn.execute(
-            "SELECT path FROM files WHERE path = ? OR path LIKE ? ORDER BY LENGTH(path) LIMIT ?",
-            (pattern, f"%{pattern}%", limit),
+            "SELECT path FROM files WHERE path = ? OR path LIKE ? "
+            "ORDER BY (path = ?) DESC, LENGTH(path) LIMIT ?",
+            (pattern, f"%{pattern}%", pattern, limit),
         )
         return [row["path"] for row in rows]
 

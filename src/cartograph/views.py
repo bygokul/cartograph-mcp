@@ -204,6 +204,13 @@ def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
         if sum(len(line) + 1 for line in lines) > room:
             lines = [f"- `{path}`" for path in shown]
         buf.add_all(lines)
+    elif br.kind == "symbol":
+        buf._block(
+            "_No tests found through calls. Try the defining file's repo-relative path "
+            "to look for tests that import it. Check the returned path._"
+        )
+    elif not br.files and not br.symbols:
+        buf._block("_No importers or callers found in this search._")
     if br.files:
         buf.add()
         relation = "import" if br.kind == "file" else "call"
@@ -215,11 +222,9 @@ def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
     if br.symbols:
         buf._block("**Affected symbols**")
         buf.add_all(_neighbour_lines(br.symbols[:25]))
-    if not br.files and not br.symbols:
-        buf._block("_Nothing depends on this: it is a leaf, an entry point, or dead code._")
     buf._block(
-        "_Recall-first view (min_confidence 0.3): treat as a review checklist, "
-        "not a proof of impact._"
+        "_Recall-first view (min_confidence 0.3). Static analysis can miss tests. "
+        "Keep running the full CI suite._"
     )
     return buf.render()
 

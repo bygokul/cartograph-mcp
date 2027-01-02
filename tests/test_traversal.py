@@ -153,6 +153,22 @@ def test_related_symbols_surface_collaborators(graph: Cartograph) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_exact_file_path_beats_wildcard_matches(tmp_path: Path) -> None:
+    (tmp_path / "pkg").mkdir()
+    for name in ("pkg/fees.py", "pkg_fees.py", "fees.py", "fees%.py"):
+        (tmp_path / name).write_text("def shipping(): return 7\n")
+    (tmp_path / "test_quote.py").write_text("import pkg_fees\n")
+    (tmp_path / "test_bill.py").write_text("import pkg.fees\n")
+    indexed = index_repo(tmp_path, db_path=tmp_path / "index.db")
+    with Cartograph.load(indexed.db_path) as graph:
+        assert graph.store.match_files("fees%.py", limit=1) == ["fees%.py"]
+        radius = graph.blast_radius("pkg_fees.py")
+        assert radius.target == "pkg_fees.py"
+        assert radius.tests == ["test_quote.py"]
+        assert graph.file_summary("pkg_fees.py").path == "pkg_fees.py"
+        assert graph.file_summary("fees").path == "fees.py"
+
+
 def test_blast_radius_of_a_file_lists_importers(graph: Cartograph) -> None:
     radius = graph.blast_radius("src/app/helpers.py")
     assert radius.kind == "file"

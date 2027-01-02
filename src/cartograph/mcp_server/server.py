@@ -235,11 +235,10 @@ def blast_radius(
 ) -> str:
     """Impact analysis: what a change here could break, and which tests to run.
 
-    Combines the reverse import graph with the reverse call graph, then
-    highlights test files specifically. Recall-first by design (confidence >=0.3):
-    the expensive mistake is a missed impacted test, not an extra one.
-
-    Call this before editing shared code and after finishing, to pick tests.
+    For a symbol, test suggestions follow calls. For a file, they follow
+    imports. Dynamic calls can be missed, so also check the defining file
+    for tests that import it. Use these suggestions to prioritize tests
+    and keep running the full CI suite.
     """
     with _lock:
         try:

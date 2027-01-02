@@ -7,7 +7,10 @@ exist, and then delete something.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from cartograph import views
+from cartograph.indexer.pipeline import index_repo
 from cartograph.models import Neighbour, Symbol
 from cartograph.service import Cartograph
 from cartograph.views import CHARS_PER_TOKEN, TokenBudget
@@ -172,6 +175,30 @@ def test_mermaid_caps_the_node_count() -> None:
     assert "showing 10 of 80" in out
 
 
+def test_dynamic_call_can_leave_only_import_evidence(tmp_path: Path) -> None:
+    (tmp_path / "fees.py").write_text(
+        "def shipping(): return 7\ndef handling(): return 2\ndef total(): return handling() + 7\n"
+    )
+    (tmp_path / "test_quote.py").write_text(
+        "import fees\n"
+        "def test_quote():\n"
+        "    for name in ('shipping', 'handling'):\n"
+        "        assert getattr(fees, name)() > 0\n"
+    )
+    db = tmp_path / "graph.db"
+    index_repo(tmp_path, db_path=db)
+    with Cartograph.load(db) as graph:
+        for target in ("fees:shipping", "fees:handling"):
+            out = views.blast_radius_md(graph.blast_radius(target))
+            assert "Nothing depends" not in out
+            assert "defining file" in out
+        by_file = views.blast_radius_md(graph.blast_radius("fees.py"))
+        assert "`test_quote.py` · direct import" in by_file
+        empty = views.blast_radius_md(graph.blast_radius("test_quote.py"))
+        assert "No importers or callers found" in empty
+        assert "defining file" not in empty
+
+
 def test_blast_radius_view_leads_with_tests(graph: Cartograph) -> None:
     out = views.blast_radius_md(graph.blast_radius("src/app/core.py"))
     assert "Tests to run first" in out
@@ -187,6 +214,7 @@ def test_blast_radius_distinguishes_call_and_import_distance(graph: Cartograph) 
         ("tests/test_core.py", 3, True),
     ]
     out = views.blast_radius_md(by_symbol)
+    assert "defining file" not in out
     assert "by call distance" in out
     assert "`tests/test_core.py` · d3 · test" in out
 
@@ -216,6 +244,7 @@ def test_blast_radius_marks_the_test_display_cap(graph: Cartograph) -> None:
 def test_blast_radius_view_states_its_bias(graph: Cartograph) -> None:
     out = views.blast_radius_md(graph.blast_radius("src/app/core.py"))
     assert "Recall-first" in out
+    assert "full CI" in out
 
 
 def test_file_summary_view(graph: Cartograph) -> None:

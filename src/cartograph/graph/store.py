@@ -481,6 +481,19 @@ class GraphStore:
             if exact:
                 return [_to_symbol(row) for row in exact]
             path, _, name = selector.rpartition(":")
+            # Keep an exact path even if the symbol disappeared. The left join
+            # distinguishes that case from a partial path that needs a suffix search.
+            rows = self.conn.execute(
+                f"SELECT {_SYMBOL_COLUMNS} FROM files f LEFT JOIN symbols s "
+                "ON s.file_id = f.id AND (s.qualname = f.module || ':' || :name "
+                "OR substr(s.qualname, -length(:name) - 1) = '.' || :name) "
+                "WHERE f.path = :path "
+                "ORDER BY (s.qualname = f.module || ':' || :name) DESC, "
+                "s.rank DESC, s.start_line LIMIT :n",
+                {"path": path, "name": name, "n": limit},
+            ).fetchall()
+            if rows:
+                return [_to_symbol(row) for row in rows if row["id"] is not None]
             rows = self.conn.execute(
                 f"SELECT {_SYMBOL_COLUMNS} FROM symbols s JOIN files f ON f.id = s.file_id "
                 "WHERE (f.path = ? OR f.path LIKE ?) AND (s.name = ? OR s.qualname LIKE ?) "

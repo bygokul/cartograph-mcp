@@ -64,8 +64,62 @@ def test_selector_accepts_multiple_spellings(graph: Cartograph) -> None:
         "app.core:Engine",
         "Engine",
         "src/app/core.py:Engine",
+        "helpers.py:normalize",
     ):
         assert graph.candidates(selector), f"selector {selector!r} resolved to nothing"
+
+
+@pytest.mark.parametrize("other", ["pkg/fees.py", "old/pkg_fees.py"])
+def test_path_selector_keeps_tests_on_the_requested_symbol(tmp_path: Path, other: str) -> None:
+    (tmp_path / other).parent.mkdir()
+    (tmp_path / other).write_text("def quote(): return 9\n")
+    (tmp_path / "pkg_fees.py").write_text("def quote(): return 7\n")
+    (tmp_path / "test_checkout.py").write_text(
+        "from pkg_fees import quote\ndef test_price(): assert quote() == 7\n"
+    )
+    module = other.removesuffix(".py").replace("/", ".")
+    (tmp_path / "test_shipping.py").write_text(
+        f"from {module} import quote\n"
+        "def test_local(): assert quote() == 9\n"
+        "def test_remote(): assert quote() == 9\n"
+    )
+    indexed = index_repo(tmp_path, db_path=tmp_path / "index.db")
+    with Cartograph.load(indexed.db_path) as graph:
+        assert graph.candidates("quote", limit=1)[0].path == other
+        assert graph.candidates("pkg_fees.py:quote", limit=1)[0].path == "pkg_fees.py"
+        assert graph.blast_radius("pkg_fees.py:quote").tests == ["test_checkout.py"]
+
+
+def test_path_selector_prefers_the_exact_local_name(tmp_path: Path) -> None:
+    (tmp_path / "fees.py").write_text(
+        "def quote(): pass\n"
+        "def prequote(): pass\n"
+        "def Quote(): pass\n"
+        "class Fees:\n"
+        "    def quote(self): pass\n"
+        "    class Item:\n"
+        "        def total(self): pass\n"
+        "def use(): return prequote(), Quote(), Fees.quote(None)\n"
+    )
+    indexed = index_repo(tmp_path, db_path=tmp_path / "index.db")
+    with Cartograph.load(indexed.db_path) as graph:
+        assert graph.candidates("fees.py:quote", limit=1)[0].qualname == "fees:quote"
+        assert graph.candidates("fees.py:Fees.quote")[0].qualname == "fees:Fees.quote"
+        assert not graph.candidates("fees.py:ees.quote")
+        for name in ("total", "Item.total", "Fees.Item.total"):
+            assert graph.candidates(f"fees.py:{name}")[0].qualname == "fees:Fees.Item.total"
+
+
+def test_exact_path_does_not_redirect_a_missing_symbol(tmp_path: Path) -> None:
+    (tmp_path / "old").mkdir()
+    (tmp_path / "fees.py").write_text("def prequote(): pass\n")
+    (tmp_path / "old/fees.py").write_text("def quote(): pass\n")
+    indexed = index_repo(tmp_path, db_path=tmp_path / "index.db")
+    with Cartograph.load(indexed.db_path) as graph:
+        assert graph.candidates("fees.py:quote") == []
+        with pytest.raises(LookupError, match="no symbol"):
+            graph.blast_radius("fees.py:quote")
+        assert graph.candidates("old/fees.py:quote")[0].qualname == "old.fees:quote"
 
 
 def test_search_matches_docstring_text(graph: Cartograph) -> None:

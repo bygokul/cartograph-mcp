@@ -86,6 +86,20 @@ The index stays in `.cartograph/`. Keep the full CI run.
 After upgrading, run `uv run --frozen --no-dev cartograph index . --force` once
 to refresh unchanged files.
 
+When several files define the same symbol, try its repo-relative path and
+the full name inside the file.
+
+```bash
+uv run --frozen --no-dev cartograph blast src/cartograph/graph/store.py:GraphStore.open --depth 1
+```
+
+An exact `module:Class.method` takes precedence. Otherwise, an exact indexed
+path confines symbol lookup to that file. Names are case-sensitive and the
+full local name wins. A short name like `open` can match several methods,
+so `blast` takes the highest-ranked match. If a definition disappeared, query
+the file alone for importers. Partial or unindexed paths can still match by
+suffix, so check the returned target and keep running full CI.
+
 For common Python names like `open`, Cartograph looks for an uppercase class
 name defined in the same file or
 imported directly from its defining module. Instance calls like `store.open()`

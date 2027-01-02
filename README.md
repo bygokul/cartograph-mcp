@@ -20,34 +20,27 @@ The usual fix is RAG: embed the codebase, retrieve "similar" chunks. For *"who c
 
 Cartograph builds the graph, then hands agents ten tools shaped for how they actually work.
 
+Suppose you're changing how `GraphStore.open` opens an existing index with
+`create=False`. Which test checks that reading the index leaves it unchanged?
+Compare these two excerpts from the quickstart below.
+
 ```console
 $ cartograph blast src/cartograph/graph/store.py
-
-## Blast radius — file `src/cartograph/graph/store.py`
-
-17 dependent file(s), 23 affected symbol(s), 7 test file(s).
-
-**Tests to run first**
 - `tests/test_cli.py` · direct import
-- `tests/test_incremental.py` · direct import
-- `tests/test_resolver.py` · direct import
-- `tests/test_mcp.py` · 2 import hops
-- `tests/test_traversal.py` · 2 import hops
-- `tests/test_views.py` · 2 import hops
-- `tests/test_docs.py` · 3 import hops
 
-**Dependent files** (by import distance)
-- `tests/test_cli.py` · d1 · test
-- `tests/test_incremental.py` · d1 · test
-- `tests/test_resolver.py` · d1 · test
-- `src/cartograph/graph/resolver.py` · d1
-- `src/cartograph/indexer/pipeline.py` · d1
-- `src/cartograph/service.py` · d1
-- `tests/test_mcp.py` · d2 · test
-- `tests/test_traversal.py` · d2 · test
-- `tests/test_views.py` · d2 · test
-…
+$ cartograph blast GraphStore.open --depth 1
+- `tests/test_cli.py` · direct call · `tests.test_cli:test_opening_an_index_writes_nothing` … first hop receiver-type · path minimum 0.96
 ```
+
+The file query tells you where to look. The symbol query points to
+[`test_opening_an_index_writes_nothing`](tests/test_cli.py). It imports
+`GraphStore` from the module you're editing, calls `GraphStore.open(dbp, create=False)`
+and compares the database bytes before and after. Run that test first.
+
+Check what the name refers to at the call site, including parameters and
+assignments that can shadow an import. In a synthetic example, a call to
+the standard library's `Decimal.from_float` matched a local class of the
+same name at 0.96. The score identifies the rule’s confidence. It does not estimate the chance of a test failure.
 
 Use `cartograph blast src/cartograph/graph/store.py --limit 1` for a short report.
 The limit trims file and symbol details. Cartograph still looks for tests across
@@ -72,15 +65,24 @@ git clone https://github.com/bygokul/cartograph-mcp.git
 cd cartograph-mcp
 uv run --frozen --no-dev cartograph index .
 uv run --frozen --no-dev cartograph blast src/cartograph/graph/store.py
+uv run --frozen --no-dev cartograph blast GraphStore.open --depth 1
 ```
 
-Look for **Tests to run first** in the report. The index stays in `.cartograph/`.
-Use the results to prioritize tests and keep the full CI run.
+Look for `tests/test_cli.py` under **Tests to run first** in both reports.
+To run the test named by the second query, include the development dependencies
+by dropping `--no-dev`.
+
+```bash
+uv run --frozen pytest tests/test_cli.py::test_opening_an_index_writes_nothing
+```
+
+The index stays in `.cartograph/`. Keep the full CI run.
 
 After upgrading, run `uv run --frozen --no-dev cartograph index . --force` once
-to refresh unchanged files. Then try `uv run --frozen --no-dev cartograph blast GraphStore.open --depth 1`.
-The report shows which tests call the method directly. For common Python names like
-`open`, Cartograph looks for an uppercase class name defined in the same file or
+to refresh unchanged files.
+
+For common Python names like `open`, Cartograph looks for an uppercase class
+name defined in the same file or
 imported directly from its defining module. Instance calls like `store.open()`
 stay filtered. A wildcard import disables this check for the file. The check
 can miss inherited methods, re-exports, imports like `from . import Store` and

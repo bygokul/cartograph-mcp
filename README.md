@@ -22,17 +22,20 @@ Cartograph builds the graph, then hands agents ten tools shaped for how they act
 
 Suppose you're changing how `GraphStore.open` opens an existing index with
 `create=False`. Which test checks that reading the index leaves it unchanged?
-Compare these two excerpts from the quickstart below.
+Compare these excerpts from the quickstart below. Line numbers can change.
 
 ```console
 $ cartograph blast src/cartograph/graph/store.py
-- `tests/test_cli.py` · direct import
+- `tests/test_cli.py` · direct import · indexed L16
+- `tests/test_mcp.py` · 2 import hops · indexed L22 via `src/cartograph/indexer/pipeline.py`
 
 $ cartograph blast GraphStore.open --depth 1
 - `tests/test_cli.py` · direct call · `tests.test_cli:test_opening_an_index_writes_nothing` … first hop receiver-type · path minimum 0.96
 ```
 
-The file query tells you where to look. The symbol query points to
+The file query gives the import line in each test as of the last index.
+For example, `tests/test_mcp.py` imports the indexing pipeline, which
+imports the graph store. The symbol query points to
 [`test_opening_an_index_writes_nothing`](tests/test_cli.py). It imports
 `GraphStore` from the module you're editing, calls `GraphStore.open(dbp, create=False)`
 and compares the database bytes before and after. Run that test first.
@@ -48,8 +51,10 @@ the requested depth and lists up to 25, nearest first. File queries follow
 imports. A direct import is one hop. For a symbol, each suggestion shows one
 caller in the test file, its line number and how the first call was resolved.
 The path minimum is the weakest confidence along that route. Among the shortest
-routes, Cartograph prefers the strongest minimum. If space is tight, it shows
-just the paths. Static analysis can miss dependencies, so keep your full CI suite.
+routes, Cartograph prefers the strongest minimum. The test checklist takes
+priority over later sections. If space runs low, it drops import sites first
+and can show just the paths. Static analysis can miss dependencies, so keep
+your full CI suite.
 
 ---
 

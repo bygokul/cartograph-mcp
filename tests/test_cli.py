@@ -310,3 +310,19 @@ def test_serve_clean_auto_index_has_no_failure_warning(
     assert "could not be indexed" not in result.stderr
     assert (tmp_path / ".cartograph" / "cartograph.db").is_file()
     serve_main.assert_called_once_with()
+
+
+@pytest.mark.parametrize("folder", ["[id]", "odd`name"])
+def test_blast_import_paths_are_literal(tmp_path: Path, folder: str) -> None:
+    (tmp_path / "base.ts").write_text("export function run() {}\n")
+    (tmp_path / folder).mkdir()
+    (tmp_path / folder / "api.ts").write_text(
+        "import { run } from '../base';\nexport function check() { run(); }\n"
+    )
+    (tmp_path / "app.test.ts").write_text(f"import {{ check }} from './{folder}/api';\n")
+    db = index_repo(tmp_path, db_path=tmp_path / "db").db_path
+    result = runner.invoke(app, ["blast", "base.ts", "--db", str(db)])
+    assert result.exit_code == 0, result.output
+    site = "2 import hops · indexed L1"
+    suffix = " via `[id]/api.ts`" if folder == "[id]" else ""
+    assert f"{site}{suffix}\n" in result.output

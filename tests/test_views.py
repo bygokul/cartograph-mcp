@@ -251,7 +251,12 @@ def test_every_view_returns_non_empty_markdown(graph: Cartograph) -> None:
 
 def test_suggestions_explain_hidden_dependencies(graph: Cartograph) -> None:
     by_file = graph.blast_radius("src/app/helpers.py", limit=1)
-    assert "- `tests/test_core.py` · 2 import hops" in views.blast_radius_md(by_file)
+    assert (
+        "- `tests/test_core.py` · 2 import hops · indexed L3 via `src/app/core.py`"
+        in views.blast_radius_md(by_file)
+    )
+    direct = graph.blast_radius("src/app/core.py")
+    assert "- `tests/test_core.py` · direct import · indexed L3\n" in views.blast_radius_md(direct)
     by_symbol = graph.blast_radius("app.helpers:normalize", limit=1)
     out = views.blast_radius_md(by_symbol)
     assert (
@@ -265,3 +270,9 @@ def test_suggested_paths_take_priority_over_evidence(graph: Cartograph) -> None:
     out = views.blast_radius_md(radius, budget=50)
     assert "- `tests/test_core.py`\n" in out
     assert "first hop" not in out
+
+
+def test_file_checklist_keeps_distances_when_import_sites_do_not_fit(graph: Cartograph) -> None:
+    radius = graph.blast_radius("src/app/helpers.py")
+    assert "- `tests/test_core.py` · 2 import hops\n" in views.blast_radius_md(radius, budget=44)
+    assert "- `tests/test_core.py`\n" in views.blast_radius_md(radius, budget=39)

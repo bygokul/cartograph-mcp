@@ -17,7 +17,7 @@ from cartograph.graph.algorithms import (
     personalized_pagerank,
     strongly_connected_components,
 )
-from cartograph.graph.store import DEFAULT_DB_NAME, GraphStore
+from cartograph.graph.store import DEFAULT_DB_NAME, GraphStore, ImportStep
 from cartograph.models import PRECISION_FLOOR, Neighbour, Symbol, TestCall
 
 #: who_calls/calls default: precision first. An agent *acts* on these answers,
@@ -51,6 +51,7 @@ class BlastRadius:
     truncated: bool = False
     # File targets supply import distance. Symbol targets supply a specific call site.
     test_evidence: Mapping[str, int | TestCall] = field(default_factory=dict)
+    test_imports: Mapping[str, ImportStep] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -214,8 +215,7 @@ class Cartograph:
         paths = self.store.match_files(target)
         if paths:
             path = paths[0]
-            # Read the narrow import rows once. A distant test can follow many direct imports.
-            files = self.store.dependent_files(path, depth=depth, limit=-1)
+            files, steps = self.store.blast_files(path, depth=depth)
             symbols: list[Neighbour] = []
             for sym in self.store.symbols_in_file(path, limit=40):
                 # Only callers *outside* the file are impact: a sibling function
@@ -229,14 +229,14 @@ class Cartograph:
                     if caller.symbol.path != path
                 )
             symbols = _dedupe_neighbours(symbols)
-            imports = {p: distance for p, distance, is_test in files if is_test}
             return BlastRadius(
                 target=path,
                 kind="file",
                 files=files[:limit],
                 symbols=symbols[:limit],
-                tests=list(imports),
-                test_evidence=imports,
+                tests=list(steps),
+                test_evidence={p: step.distance for p, step in steps.items()},
+                test_imports=steps,
                 truncated=len(files) > limit or len(symbols) > limit,
             )
 

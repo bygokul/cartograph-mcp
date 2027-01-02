@@ -206,6 +206,29 @@ def test_blast_prioritizes_nearby_tests_beyond_default_limit(tmp_path: Path) -> 
             assert radius.truncated
 
 
+def test_file_blast_picks_a_shortest_import_even_beyond_limit(tmp_path: Path) -> None:
+    (tmp_path / "base.py").write_text("import z\n")
+    (tmp_path / "z.py").write_text("import base\n")
+    (tmp_path / "test_direct.py").write_text("import z\nimport base\n")
+    db = tmp_path / "index.db"
+    index_repo(tmp_path, db_path=db)
+    # The first path alphabetically is neither the first imported nor the first indexed.
+    (tmp_path / "a.py").write_text("import base\n")
+    (tmp_path / "test_far.py").write_text("import z\nimport a\nimport a\n")
+    index_repo(tmp_path, db_path=db)
+    with Cartograph.load(db) as graph:
+        full = graph.blast_radius("base.py")
+        assert full.files == graph.store.dependent_files("base.py")
+        small = graph.blast_radius("base.py", limit=1)
+        assert small.files == [("test_direct.py", 1, True)]
+        assert small.test_evidence == {"test_direct.py": 1, "test_far.py": 2}
+        assert small.test_imports["test_direct.py"].line == 2
+        step = small.test_imports["test_far.py"]
+        assert (step.target, step.line) == ("a.py", 2)
+        steps = graph.store.import_steps("base.py", depth=3)
+        assert small.test_imports == {p: steps[p] for p in small.tests}
+
+
 def test_blast_radius_excludes_same_file_symbols(graph: Cartograph) -> None:
     radius = graph.blast_radius("src/app/helpers.py")
     assert all(n.symbol.path != "src/app/helpers.py" for n in radius.symbols), (

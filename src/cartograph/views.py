@@ -163,13 +163,18 @@ def _neighbour_lines(neighbours: Sequence[Neighbour]) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _test_line(br: BlastRadius, path: str) -> str:
+def _test_line(br: BlastRadius, path: str, *, site: bool = True) -> str:
     line = f"- `{path}`"
     evidence = br.test_evidence.get(path)
     if evidence is None:
         return line
     if isinstance(evidence, int):
-        return line + (" · direct import" if evidence == 1 else f" · {evidence} import hops")
+        line += " · direct import" if evidence == 1 else f" · {evidence} import hops"
+        if site and (step := br.test_imports.get(path)):
+            line += f" · indexed L{step.line}"
+            if evidence > 1 and step.target.isprintable() and "`" not in step.target:
+                line += f" via `{step.target}`"
+        return line
     distance = "direct call" if evidence.depth == 1 else f"{evidence.depth} call hops"
     return (
         f"{line} · {distance} · `{evidence.caller}` L{evidence.line} "
@@ -192,8 +197,11 @@ def blast_radius_md(br: BlastRadius, *, budget: int = 1600) -> str:
         note = f" (up to {len(shown)} of {len(br.tests)})" if len(shown) < len(br.tests) else ""
         buf.add(f"**Tests to run first**{note}")
         lines = [_test_line(br, path) for path in shown]
-        # Prioritize the checklist when the report is too small for explanations.
-        if sum(len(line) + 1 for line in lines) > buf.max_chars - buf.used:
+        # Drop import sites before distances, and distances before test paths.
+        room = buf.max_chars - buf.used
+        if br.test_imports and sum(len(line) + 1 for line in lines) > room:
+            lines = [_test_line(br, path, site=False) for path in shown]
+        if sum(len(line) + 1 for line in lines) > room:
             lines = [f"- `{path}`" for path in shown]
         buf.add_all(lines)
     if br.files:

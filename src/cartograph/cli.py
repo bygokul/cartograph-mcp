@@ -300,7 +300,7 @@ def blast_cmd(
         except LookupError as exc:
             err.print(f"[red]{exc}[/red]")
             raise typer.Exit(code=1) from exc
-        console.print(views.blast_radius_md(radius))
+        console.print(views.blast_radius_md(radius), markup=False, emoji=False, soft_wrap=True)
 
 
 @app.command("related")

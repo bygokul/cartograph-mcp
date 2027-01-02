@@ -629,6 +629,37 @@ class GraphStore:
         rows = self.conn.execute(sql, {"path": path, "maxd": max(1, min(depth, 8)), "limit": limit})
         return [(row["path"], row["depth"], bool(row["is_test"])) for row in rows]
 
+    def blast_files(
+        self, path: str, *, depth: int
+    ) -> tuple[list[tuple[str, int, bool]], dict[str, ImportStep]]:
+        """Read all dependents and the first import on each test's shortest route."""
+        # Pick a single edge only for tests. CROSS JOIN starts with the test's own
+        # imports instead of scanning all reachable files for every test.
+        sql = (
+            _IMPORT_DISTANCES
+            + """
+            SELECT f.path, n.depth, f.is_test, target.path AS target, step.line
+            FROM nearest n JOIN files f ON f.id = n.file_id
+            LEFT JOIN imports step ON step.id = CASE WHEN f.is_test THEN (
+                SELECT i.id FROM imports i
+                CROSS JOIN nearest dst ON dst.file_id = i.dst_file_id AND dst.depth = n.depth - 1
+                JOIN files t ON t.id = i.dst_file_id
+                WHERE i.file_id = n.file_id
+                ORDER BY t.path, i.line LIMIT 1
+            ) END
+            LEFT JOIN files target ON target.id = step.dst_file_id
+            WHERE n.depth > 0
+            ORDER BY n.depth, f.is_test DESC, f.path
+        """
+        )
+        files = []
+        steps = {}
+        for row in self.conn.execute(sql, {"path": path, "maxd": max(1, min(depth, 8))}):
+            files.append((row["path"], row["depth"], bool(row["is_test"])))
+            if row["is_test"]:
+                steps[row["path"]] = ImportStep(row["target"], row["line"], row["depth"])
+        return files, steps
+
     def import_steps(self, path: str, *, depth: int) -> dict[str, ImportStep]:
         """One next hop per dependent file, from the same read as its distance."""
         sql = (

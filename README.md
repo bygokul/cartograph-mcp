@@ -98,7 +98,12 @@ runtime binding (subclass overrides, rebinding or shadowing can differ).
 
 ### Choose tests for a branch or working-tree change
 
-Index the Git working-tree root, then compare it with a locally available commit:
+From the Git working-tree root, compare with a locally available commit.
+For the source quickstart, prefix each command with `uv run --frozen --no-dev`.
+If you already have an index, run the same `blast` command before and after
+`cartograph index .` with the same reference and depth. Save the first report
+outside the repository, especially for deletions and renames. A refresh
+removes old import evidence for paths that disappeared.
 
 ```bash
 cartograph index .
@@ -124,23 +129,28 @@ tests/test_mcp.py:22 -> src/cartograph/indexer/pipeline.py:17 -> src/cartograph/
 Here the test imports the pipeline on line 22, and the pipeline imports the
 store on line 17. The report shows one shortest route. Equally close changed
 files are ranked by path. For the chosen file, ties at each hop prefer the
-first imported path in lexical order, then its earliest import line. Both
-the route and line numbers can be stale, even in files outside the diff. An import alone does not establish that a test calls
-the changed symbol.
+first imported path in lexical order, then its earliest import line. An import alone
+does not establish that a test calls the changed symbol.
 
-The report lists every changed path and prioritizes distinct indexed test files
-by the shortest reverse-import distance; a changed test itself comes first.
-`--depth` bounds the import traversal; `--limit` and positional targets are not
-used with this mode. The report includes evidence from the **existing index**:
-refresh it to capture new imports. A stale or deleted indexed source can still
-provide useful old-graph evidence, but is flagged as a coverage gap. Compare
-before refreshing if you deleted or renamed modules: refresh removes their old
-import evidence. An unindexed path cannot be analysed. Missing or unsafe test paths are not suggested.
-There is no historical graph and no automatic refresh. Even with no gaps,
-stale dependencies, dynamic calls and implicit test fixtures may be missed. Use suggestions to
-prioritize tests, not to skip full CI. A completed advisory report (including
-one with gaps or no suggestions) exits zero; a failed Git comparison exits one;
-invalid usage or a missing index exits two.
+The report lists every changed path and ranks distinct indexed test files by
+reverse-import distance. A changed test comes first. Use `--depth` to bound
+the search. This mode accepts neither a positional target nor `--limit`.
+
+**Why compare twice?** Routes and line numbers can go stale outside the diff.
+Suppose you edit `core.py` and index while `hidden.py` imports `spare.py`.
+Then restore `hidden.py` to its committed version, which imports `core.py`.
+Only `core.py` differs from HEAD. The first report can show a valid route
+through `visible.py` with no gap warning while missing the only failing test.
+After refreshing, the second report also shows
+`test_hidden.py -> hidden.py -> core.py`.
+
+There is no automatic refresh or historical graph. Stale or deleted indexed
+paths in the diff are flagged but can still lead to tests. Unindexed paths
+cannot be analysed. Missing or unsafe test paths are excluded. Dynamic calls
+and implicit fixtures can still be missed. Always run full CI.
+
+A completed report exits zero even with gaps or no suggestions.
+A failed Git comparison exits one. Invalid usage or a missing index exits two.
 
 ### Wire it into an agent
 

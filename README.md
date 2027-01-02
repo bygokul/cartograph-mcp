@@ -163,6 +163,52 @@ and implicit fixtures can still be missed. Always run full CI.
 A completed report exits zero even with gaps or no suggestions.
 A failed Git comparison exits one. Invalid usage or a missing index exits two.
 
+**Compare reports in a script.** Add `--json` to the changed-file command
+to emit relative paths, ordered test suggestions and their indexed import
+chains without parsing the text view. Save the reports outside the working tree
+so the report files do not become untracked changes.
+
+```sh
+reports=$(mktemp -d) &&
+cartograph blast --changed-since HEAD --json > "$reports/before.json" &&
+cartograph index . &&
+cartograph blast --changed-since HEAD --json > "$reports/after.json" &&
+python3 -I - "$reports/before.json" "$reports/after.json" <<'PYCODE'
+import json
+import sys
+from pathlib import Path
+
+before, after = [json.loads(Path(p).read_text()) for p in sys.argv[1:]]
+if any(r.get("schema_version") != 1 for r in (before, after)):
+    raise SystemExit("Unsupported report version")
+
+def comparison(r):
+    return r["base"], r["depth"], [f["path"] for f in r["changed"]]
+
+if comparison(before) != comparison(after):
+    raise SystemExit("Different comparisons; check the ref, depth and changed paths")
+paths = {t["path"] for r in (before, after) for t in r["tests"]}
+print(json.dumps(sorted(paths), ensure_ascii=True))
+PYCODE
+```
+
+If the first index predates a rename, the union can retain evidence for old
+and new names. It still
+can miss tests; inspect both reports and run the full CI suite. Matching
+comparison fields only check the ref, depth and changed path list, not that
+file contents stayed unchanged.
+
+JSON includes `schema_version` (currently 1), `base` (resolved commit),
+`depth`, `changed` (each path,
+`tests_reached` as an integer or null when unindexed, and `gap` as text or
+null), `tests` (path, target changed path, distance and ordered importer path/line
+chain from the test, excluding the target), `unavailable_tests` and `importer_gaps` (path/reason lists), and
+`limitation`. The gap and reason strings are explanatory text. All keys
+are present even if lists are empty. Paths are raw repository-relative names
+with JSON escaping; non-UTF-8 names may contain escaped surrogate code points.
+Use a parser that preserves those if such names matter. The JSON mode
+does not include the absolute repository root and uses the same exit codes.
+
 ### Wire it into an agent
 
 Point your MCP client at the executable in this checkout. In the example below,

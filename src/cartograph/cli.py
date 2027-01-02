@@ -16,7 +16,7 @@ from rich.console import Console
 from rich.table import Table
 
 from cartograph import __version__, views
-from cartograph.changed import ChangedSinceError, render_report, suggest_tests
+from cartograph.changed import ChangedSinceError, render_report, render_report_json, suggest_tests
 from cartograph.indexer.languages import SUPPORTED_LANGUAGES
 from cartograph.indexer.pipeline import default_db_path, index_repo
 from cartograph.service import BROAD, PRECISE, Cartograph, IndexNotFoundError
@@ -277,10 +277,15 @@ def blast_cmd(
         str | None,
         typer.Option("--changed-since", help="Suggest tests for the working tree vs a Git commit"),
     ] = None,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="JSON for changed-file suggestions")
+    ] = False,
 ) -> None:
     """Impact analysis: what a change here could break, and which tests to run."""
     if (target is None) == (changed_since is None):
         raise typer.BadParameter("provide either one target or --changed-since <ref>")
+    if as_json and changed_since is None:
+        raise typer.BadParameter("--json requires --changed-since")
     if changed_since is not None:
         source = ctx.get_parameter_source("limit")
         if source is not None and source.name == "COMMANDLINE":
@@ -291,7 +296,12 @@ def blast_cmd(
             except ChangedSinceError as exc:
                 err.print(str(exc), markup=False, emoji=False)
                 raise typer.Exit(code=1) from exc
-        console.print(render_report(report, depth=depth), markup=False, emoji=False, soft_wrap=True)
+        if as_json:
+            typer.echo(render_report_json(report, depth=depth))
+        else:
+            console.print(
+                render_report(report, depth=depth), markup=False, emoji=False, soft_wrap=True
+            )
         return
     assert target is not None
     with _load(db) as graph:

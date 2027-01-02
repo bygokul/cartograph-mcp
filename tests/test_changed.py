@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ from cartograph.changed import (
     SuggestedTest,
     changed_paths,
     render_report,
+    render_report_json,
     suggest_tests,
 )
 from cartograph.cli import app
@@ -184,6 +187,68 @@ def test_suggests_closest_tests_dedupes_and_accounts_for_every_path(repo: Path) 
     assert "Run the full CI suite" in result.stdout
     assert f"Repository: {repo}" in result.stdout
     assert "removes old evidence for deleted or renamed paths" in result.stdout
+
+    args = ["blast", "--changed-since", base, "--db", str(db), "--depth", "2", "--json"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert not result.stderr
+    assert str(repo) not in result.stdout
+    report_json = json.loads(result.stdout)
+    assert set(report_json) == {
+        "schema_version",
+        "base",
+        "depth",
+        "limitation",
+        "changed",
+        "tests",
+        "unavailable_tests",
+        "importer_gaps",
+    }
+    assert report_json["schema_version"] == 1
+    assert report_json["base"] == base and report_json["depth"] == 2
+    assert "Run the full CI suite." in report_json["limitation"]
+    assert report_json["changed"] == [
+        {"path": path, "tests_reached": count, "gap": gap}
+        for path, (count, gap) in sorted(info.items())
+    ]
+    assert report_json["tests"] == [
+        {"path": "test_changed.py", "target": "test_changed.py", "distance": 0, "chain": []},
+        {
+            "path": "test_best.py",
+            "target": "b.py",
+            "distance": 1,
+            "chain": [{"path": "test_best.py", "line": 2}],
+        },
+        {
+            "path": "test_old.py",
+            "target": "old.py",
+            "distance": 1,
+            "chain": [{"path": "test_old.py", "line": 1}],
+        },
+        {
+            "path": "test_renamed.py",
+            "target": "rename_me.py",
+            "distance": 1,
+            "chain": [{"path": "test_renamed.py", "line": 1}],
+        },
+        {
+            "path": "test_shared.py",
+            "target": "a.py",
+            "distance": 1,
+            "chain": [{"path": "test_shared.py", "line": 1}],
+        },
+        {
+            "path": "test_far.py",
+            "target": "c.py",
+            "distance": 2,
+            "chain": [{"path": "test_far.py", "line": 1}, {"path": "bridge_c.py", "line": 1}],
+        },
+    ]
+    assert report_json["unavailable_tests"] == [
+        {"path": "test_removed.py", "reason": "deleted or missing from working tree"}
+    ]
+    assert report_json["importer_gaps"] == []
+    assert CliRunner().invoke(app, args).stdout == result.stdout
 
     # Refresh captures the current tree, not the old import graph of deleted paths.
     index_repo(repo, db_path=db)
@@ -403,6 +468,10 @@ def test_displayed_importers_outside_diff_can_be_stale(
     assert "test_direct.py:3 -> alpha.py" in rendered
     assert "Indexed import evidence gaps (outside changed paths):" in rendered
     assert "via.py — stale index (file has changed)" in rendered
+    assert json.loads(render_report_json(report, depth=2))["importer_gaps"] == [
+        {"path": "test_direct.py", "reason": "stale index (file has changed)"},
+        {"path": "via.py", "reason": "stale index (file has changed)"},
+    ]
 
     index_repo(repo, db_path=db)
     with Cartograph.load(db) as graph:
@@ -490,3 +559,46 @@ def test_chain_quotes_unprintable_paths() -> None:
     assert f"      via indexed imports: {trail}\n" in rendered
     assert "mid\\x1b.py' — stale index" in rendered
     assert "\x1b" not in rendered
+
+
+def test_changed_json_literal_paths_and_errors(repo: Path) -> None:
+    write(repo, {"lib.py": "x = 1\n"})
+    base = commit(repo)
+    db = repo.parent / "graph.db"
+    index_repo(repo, db_path=db)
+    runner = CliRunner()
+    args = ["blast", "--changed-since", "HEAD", "--db", str(db), "--json"]
+    clean = runner.invoke(app, args)
+    assert clean.exit_code == 0, clean.output
+    report = json.loads(clean.stdout)
+    assert report["base"] == base
+    assert report["changed"] == report["tests"] == []
+    assert report["importer_gaps"] == report["unavailable_tests"] == []
+
+    paths = ["入口 [red].py"]
+    if os.name != "nt":
+        paths.append("line\n[red]\x1b.py")
+    if sys.platform == "linux":
+        paths.append(os.fsdecode(b"invalid-\xff.py"))
+    for path in paths:
+        write(repo, {path: "x = 1\n"})
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert not result.stderr and "\x1b" not in result.stdout
+    assert str(repo) not in result.stdout
+    assert result.stdout.isascii()
+    assert json.loads(result.stdout)["changed"] == [
+        {"path": path, "tests_reached": None, "gap": "not indexed"} for path in sorted(paths)
+    ]
+
+    for argv, code in (
+        (["blast", "lib.py", "--db", str(db), "--json"], 2),
+        ([*args, "--limit", "60"], 2),
+        (["blast", "--json"], 2),
+        (["blast", "--changed-since", "bad-ref", "--db", str(db), "--json"], 1),
+        (["blast", "--changed-since", base, "--db", str(db.parent / "missing.db"), "--json"], 2),
+    ):
+        invalid = runner.invoke(app, argv)
+        assert invalid.exit_code == code, invalid.output
+        assert not invalid.stdout
+        assert invalid.stderr

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import stat
@@ -289,6 +290,48 @@ def _display_path(path: str) -> str:
     return path if path.isprintable() else repr(path)
 
 
+_REPORT_LIMITATION = (
+    "Uses the indexed import graph, not a historical or refreshed graph. "
+    "Freshness checks cover only changed indexed paths and displayed importers; "
+    "matching hashes do not prove current import resolution. "
+    "Stale dependencies, dynamic calls and implicit test fixtures may be missed. "
+    "Run the full CI suite."
+)
+
+
+def render_report_json(report: ChangedReport, *, depth: int) -> str:
+    """Portable advisory report using literal repository-relative paths."""
+
+    def gaps(items: dict[str, str]) -> list[dict[str, str]]:
+        return [{"path": path, "reason": reason} for path, reason in sorted(items.items())]
+
+    return json.dumps(
+        {
+            "schema_version": 1,
+            "base": report.base,
+            "depth": depth,
+            "changed": [
+                {"path": file.path, "tests_reached": file.tests, "gap": file.gap}
+                for file in report.files
+            ],
+            "tests": [
+                {
+                    "path": test.path,
+                    "target": test.changed_path,
+                    "distance": test.distance,
+                    "chain": [{"path": path, "line": line} for path, line in test.chain],
+                }
+                for test in report.tests
+            ],
+            "unavailable_tests": gaps(report.unavailable_tests),
+            "importer_gaps": gaps(report.importer_gaps),
+            "limitation": _REPORT_LIMITATION,
+        },
+        ensure_ascii=True,
+        indent=2,
+    )
+
+
 def render_report(report: ChangedReport, *, depth: int) -> str:
     lines = [
         f"Changed-file test suggestions — working tree vs {report.base}",
@@ -340,14 +383,5 @@ def render_report(report: ChangedReport, *, depth: int) -> str:
             f"  {_display_path(path)} — {reason}"
             for path, reason in sorted(report.unavailable_tests.items())
         )
-    lines.extend(
-        [
-            "",
-            "Uses the indexed import graph, not a historical or refreshed graph. "
-            "Freshness checks cover only changed indexed paths and displayed importers; "
-            "matching hashes do not prove current import resolution. "
-            "Stale dependencies, dynamic calls and implicit test fixtures may be missed. "
-            "Run the full CI suite.",
-        ]
-    )
+    lines.extend(["", _REPORT_LIMITATION])
     return "\n".join(lines)
